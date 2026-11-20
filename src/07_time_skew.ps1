@@ -1,0 +1,148 @@
+param($EvidenceRoot)
+# Authorized forensic use only. Writes ONLY to the BadUSB_MSC volume labeled BADUSBMSC (or a new removable letter).
+# Fail closed: if no BADUSBMSC volume appears, exit without writing to the host disk.
+
+# --- begin common ---
+$ErrorActionPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+
+function Get-FsLetters {
+    $list = @()
+    try {
+        $list = @(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop | ForEach-Object { $_.DeviceID })
+    } catch {
+        $list = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name + ':' })
+    }
+    return @($list | Where-Object { $_ })
+}
+
+function Get-BadusbMscLetter {
+    try {
+        $vols = @(Get-Volume -FileSystemLabel 'BADUSBMSC' -ErrorAction SilentlyContinue)
+        foreach ($v in $vols) {
+            $dl = [string]$v.DriveLetter
+            if ($dl) {
+                $dl = $dl.Trim().TrimEnd(':')
+                if ($dl) { return ($dl + ':') }
+            }
+        }
+    } catch {}
+    $disks = $null
+    try { $disks = @(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop) } catch { $disks = $null }
+    if (-not $disks) {
+        try { $disks = @(Get-WmiObject Win32_LogicalDisk -ErrorAction Stop) } catch { $disks = $null }
+    }
+    if ($disks) {
+        $hit = $disks | Where-Object { $_.DeviceID -and (($_.VolumeName + '').Trim() -eq 'BADUSBMSC') } | Select-Object -First 1
+        if ($hit) { return $hit.DeviceID }
+    }
+    return $null
+}
+
+function Get-EvidenceRoot {
+    $before = Get-FsLetters
+    $dest = $null
+    Write-Host 'Waiting up to 150 seconds for volume labeled BADUSBMSC...'
+    for ($i = 0; $i -lt 150; $i++) {
+        $letter = Get-BadusbMscLetter
+        if ($letter) {
+            $dest = $letter + '\Evidence'
+            break
+        }
+        $disks = $null
+        try { $disks = @(Get-CimInstance Win32_LogicalDisk -ErrorAction Stop) } catch { $disks = $null }
+        if ($disks) {
+            $newRem = $disks | Where-Object { $_.DeviceID -and ($_.DriveType -eq 2) -and ($before -notcontains $_.DeviceID) } | Select-Object -First 1
+            if ($newRem) {
+                $dest = $newRem.DeviceID + '\Evidence'
+                break
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    return $dest
+}
+
+function Save-Text {
+    param($Path, $Text)
+    $utf8 = New-Object System.Text.UTF8Encoding $false
+    [System.IO.File]::WriteAllText($Path, [string]$Text, $utf8)
+}
+
+function Save-Cmd {
+    param($Dir, $File, $ScriptBlock)
+    $out = ''
+    try {
+        $out = & $ScriptBlock 2>&1 | Out-String
+    } catch {
+        $out = $_.Exception.ToString()
+    }
+    if ($null -eq $out) { $out = '' }
+    if ($out.Length -gt 120000) {
+        $out = $out.Substring(0, 120000) + "`r`n[truncated for 8 MiB BADUSBMSC volume]"
+    }
+    Save-Text (Join-Path $Dir $File) $out
+}
+
+function Resolve-EvidenceRoot {
+    if ($EvidenceRoot) { return $EvidenceRoot }
+    $found = Get-EvidenceRoot
+    if ($found) { return $found }
+    if ($PSScriptRoot) {
+        $drive = [System.IO.Path]::GetPathRoot($PSScriptRoot).TrimEnd('\')
+        if ($drive) { return ($drive + '\Evidence') }
+    }
+    return $null
+}
+
+function New-SessionDir {
+    param($ModuleName)
+    $root = Resolve-EvidenceRoot
+    if (-not $root) {
+        Write-Host 'FAIL: no BADUSBMSC volume. No host writes.'
+        Start-Sleep -Seconds 20
+        exit 2
+    }
+    $stamp = Get-Date -Format 'MM-dd-yyyy_HH-mm-ss'
+    $dir = Join-Path $root ($env:COMPUTERNAME + '_' + $stamp + '\' + $ModuleName)
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    return $dir
+}
+
+function Write-Done {
+    param($Dir, $Extra)
+    $msg = 'OK' + "`r`n" + 'Host: ' + $env:COMPUTERNAME + "`r`n" + 'Finished: ' + (Get-Date).ToString('o')
+    if ($Extra) { $msg = $msg + "`r`n" + $Extra }
+    Save-Text (Join-Path $Dir 'DONE.txt') $msg
+    Start-Sleep -Seconds 5
+}
+# --- end common ---
+
+function Collect-TimeSkew {
+    param($Dir)
+    Save-Cmd $Dir 'time_skew.txt' {
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.AppendLine('Time and timezone snapshot')
+        [void]$sb.AppendLine('Host: ' + $env:COMPUTERNAME)
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('Get-Date (local): ' + (Get-Date).ToString('o'))
+        [void]$sb.AppendLine('Get-Date (UTC):   ' + (Get-Date).ToUniversalTime().ToString('o'))
+        [void]$sb.AppendLine('Get-Date ticks:   ' + (Get-Date).Ticks)
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('======== [System.TimeZoneInfo]::Local ========')
+        [void]$sb.AppendLine(([System.TimeZoneInfo]::Local | Format-List | Out-String))
+        [void]$sb.AppendLine('======== tzutil /g ========')
+        [void]$sb.AppendLine(((tzutil /g 2>&1) | Out-String))
+        [void]$sb.AppendLine('======== w32tm /query /status ========')
+        [void]$sb.AppendLine(((w32tm /query /status 2>&1) | Out-String))
+        [void]$sb.AppendLine('======== w32tm /query /source ========')
+        [void]$sb.AppendLine(((w32tm /query /source 2>&1) | Out-String))
+        [void]$sb.AppendLine('======== w32tm /query /configuration ========')
+        [void]$sb.AppendLine(((w32tm /query /configuration 2>&1) | Out-String))
+        $sb.ToString()
+    }
+}
+
+$dir = New-SessionDir 'Time_Skew'
+Collect-TimeSkew $dir
+Write-Done $dir

@@ -1,0 +1,248 @@
+# Flipper Zero / Momentum Forensic Suite (BadUSB_MSC)
+
+Authorized digital-forensics use only (warrant, consent, or other lawful authority).
+
+These BadUSB payloads collect live Windows triage data and write it **only** to the **BadUSB_MSC** composite volume labeled `BADUSBMSC`. The Flipper types a **keyboard** payload while that virtual disk is already mounted by the [BadUSB_MSC](https://github.com/ZombieDolphin/BadUSB_MSC) FAP (true Twin Duck: HID + MSC at once). The scripts do **not** use `MASS_STORAGE_MOUNT`, `MASS_STORAGE_UMOUNT`, or Hak5 `ATTACKMODE`.
+
+If Windows never assigns a letter to a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`; a newly appeared removable letter is only a fallback), the scripts **fail closed** and write nothing on the host disk.
+
+The default BadUSB_MSC image is about **8 MiB FAT16**. Keep collections small, or use a larger `drive.img` if you have one (see **Larger BADUSBMSC image** below). Prefer BitLocker-only or a single module over a full `00` run when space is tight.
+
+Keystroke injection still changes **volatile memory**. Capture RAM first when the exam depends on a faithful memory image.
+
+## How to use (BadUSB_MSC Twin Duck)
+
+1. Install `badusb_msc.fap` on the Flipper (API-matched to your firmware) at `SD Card/apps/USB/badusb_msc.fap`.
+2. Copy the `.txt` BadUSB payloads from this folder onto the Flipper SD card, for example:
+
+   `SD Card / badusb / Forensic / Win / forensic_suite /`
+
+   The BadUSB_MSC app reads scripts from the usual `badusb` folder.
+3. **One-time lab step (required for `00`–`07` and `bitlocker_keys_exfil.txt`):** copy this suite’s entire `payloads\` folder to the root of the `BADUSBMSC` volume so you have `BADUSBMSC:\payloads\00_forensic_triage_all.ps1` through `07_time_skew.ps1` **and** `bitlocker_keys_exfil.ps1`. Do this on a lab machine: launch **Apps → USB → BadUSB MSC**, wait for the Windows letter, copy the folder, **safely eject** `BADUSBMSC`, then close the app so `drive.img` is saved. After that, field runs can use the matching `.txt` payload from inside the app. Copy by the Windows volume (long filenames). Do not rely on the SD `apps_data/badusb_msc/files/` 8.3 mirror for these names.
+
+   If `payloads\` is missing on the volume, those launchers **fail closed** and write nothing (this is why a time-skew or BitLocker run can finish with no files). `bitlocker_keys_display.txt` does not need `payloads\`.
+4. On the unlocked Windows exam host, open **Apps → USB → BadUSB MSC**. Leave it running. Wait until Windows shows a volume labeled **BADUSBMSC** and a drive letter (first launch may show “Installing disk…” while it creates `apps_data/badusb_msc/drive.img`).
+5. In the **BadUSB_MSC app**, set **Config → Keyboard Layout** to the target layout, then run a payload (`00` for full triage, `01`–`07` for one module, or `bitlocker_keys_exfil.txt` for BitLocker keys).
+6. Approve UAC if prompted (`ALT y` is sent on an English prompt). An elevated PowerShell window stays visible and waits up to **150 seconds** for the `BADUSBMSC` volume (it is usually already present).
+7. When the script finishes, **safely eject `BADUSBMSC`** on Windows, *then* close the app or unplug. Copy off:
+
+   `Evidence\<ComputerName>_<MM-dd-yyyy_HH-mm-ss>\`
+
+8. After a clean exit, hash the authoritative image `SD Card/apps_data/badusb_msc/drive.img` (and the optional `files/` mirror if you use it). Treat both as read-only evidence. Do not alter case data on the volume after hashing.
+
+`bitlocker_keys_display.txt` writes no files; use it only as a photographic fallback. It can run from stock BadUSB or from BadUSB_MSC.
+
+## Contents
+
+| File | Purpose |
+| --- | --- |
+| `00_forensic_triage_all.txt` | One-button run: elevate once, collect every module onto `BADUSBMSC` |
+| `01_bitlocker_keys.txt` | `manage-bde -status` and protectors for all drive letters |
+| `02_system_triage.txt` | systeminfo, whoami, users, admins, network, shares, schtasks, services |
+| `03_process_network.txt` | Get-Process, Get-NetTCPConnection, tasklist /v, arp -a |
+| `04_browser_paths.txt` | Existence and top-level paths for Chrome / Edge / Firefox / Brave (and a few others). Directory listing only; browser databases are not opened or copied |
+| `05_usb_pnp_history.txt` | Read-only `reg query` of USBSTOR, USB, and MountedDevices |
+| `06_crypto_hints.txt` | Services/processes matching BitLocker, VeraCrypt, TrueCrypt, KeePass, 1Password, LastPass, DiskCryptor; manage-bde status; quick listing of `.hc` / `.vc` / `.tc` / `.kdbx` |
+| `07_time_skew.txt` | Get-Date, TimeZoneInfo, tzutil, w32tm status/source/configuration |
+| `bitlocker_keys_exfil.txt` | Short launcher for BitLocker keys. Runs `payloads\bitlocker_keys_exfil.ps1`, or `payloads\01_bitlocker_keys.ps1` if that file is missing |
+| `bitlocker_keys_display.txt` | Display BitLocker status and protectors in an elevated window for a photograph. No file writes. Window stays open 5 minutes |
+| `payloads\` | Copy once onto the `BADUSBMSC` virtual disk. Required by `00`–`07` and `bitlocker_keys_exfil.txt` |
+| `src\*.ps1` | Reviewed PowerShell sources that actually collect the data (includes the BitLocker collector) |
+| `src\launchers\*.ps1` | Short launchers encoded into the `00`–`07` and `bitlocker_keys_exfil.txt` payloads (kept under ~3000-character command lines) |
+| `build_payloads.py` | Regenerates the BadUSB `.txt` files, launchers, and the loose `payloads\` folder |
+| `evidence.img` | Optional / legacy 16 MiB MBR + FAT32 image labeled `EVIDENCE`. **Not** used by BadUSB_MSC (that app uses its own 8 MiB `drive.img` labeled `BADUSBMSC`) |
+| `create_evidence_img.py` | Optional / legacy: regenerates `evidence.img` |
+| `attackmode\` | Retired. HID-only parent payloads replace these |
+
+Older `08_msc_mount_test*.txt` scripts are removed. Stock Momentum `MASS_STORAGE_MOUNT` is not part of this workflow.
+
+## Why the collectors live on the virtual disk
+
+A full multi-module collector encoded into one `powershell -EncodedCommand` line is longer than the Windows console command-line limit, and a long base64 blob is also easy for HID typing to mangle (that is what produced the BitLocker `ParserError` near `Win32_LogicalDisk` / `ForEach-Object`). The `00`–`07` and `bitlocker_keys_exfil.txt` BadUSB files therefore type only a **short launcher** (under ~3000 characters, with `DELAY 50` between chunks and `DELAY 1000` before Enter). The launcher waits **up to 150 seconds** for a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`) that contains `payloads\<script>.ps1` (or the script at the volume root). It then runs that reviewed script and writes output back to the same volume under `Evidence\...`. Nothing is staged on the host disk.
+
+Because BadUSB_MSC presents the disk **before** the keyboard payload runs, the volume is usually already visible. Label match is required. Collectors still accept a newly appeared removable letter as a fallback once they are running from `payloads\`.
+
+`bitlocker_keys_display.txt` is the remaining embedded exception: a display-only script with no file writes. Use it when you need a photographic record of recovery protectors, including when `payloads\` is not on the volume.
+
+## 8 MiB space limit
+
+The stock BadUSB_MSC FAP creates an about **8 MiB** `drive.img`. Text outputs are truncated around 120,000 characters per file to reduce the chance of filling that default volume. A full `00` run can still exhaust 8 MiB (large `schtasks`, services, or USB registry dumps). If a write fails, eject, copy off whatever landed under `Evidence\`, clear space, and rerun individual modules. Prefer `bitlocker_keys_exfil.txt` or `01`–`07` one at a time. Copy evidence off and empty `Evidence\` between hosts or large runs.
+
+## Larger BADUSBMSC image
+
+Now that Twin Duck (HID + MSC) is working, the virtual disk **can be enlarged**. The 8 MiB size is a **BadUSB_MSC FAP / image-creation setting**, not something these `.txt` payloads control. Do **not** replace `apps_data/badusb_msc/drive.img` with this suite’s legacy 16 MiB `evidence.img` (wrong size and label; the FAP has already rejected a mismatched image). A larger `drive.img` has to be built to the size the FAP expects, or the FAP itself has to be rebuilt to create a bigger disk.
+
+If you want more room for a full `00` triage, ask for a FAP rebuild / a matching larger `drive.img` (for example 32–64 MiB, or more if the SD and the app allow it). After a larger image is installed, these same payloads still resolve the volume by the `BADUSBMSC` label. Until then, keep collections small on the default 8 MiB disk.
+
+## RAM-first workflow
+
+1. Photograph / note the scene, screen, and clock.
+2. If a live memory capture is required, **acquire RAM first** (your usual tool and write destination). Do not run these payloads before that capture.
+3. Launch **BadUSB MSC** so `BADUSBMSC` is mounted, then run a payload (`00` for a full triage, or an individual module).
+4. Safely eject `BADUSBMSC`, close the app, then copy `Evidence\...` off the volume or from `drive.img` on an examiner workstation. Hash `drive.img`.
+5. Document in the case notes that BadUSB_MSC (composite HID+MSC) and an elevated PowerShell session ran after the RAM capture, that the write destination was the volume labeled `BADUSBMSC`, and the time that happened.
+
+Do not use these scripts to “prepare” a phone or to change host isolation settings. They are Windows live-collection helpers only.
+
+## Flipper setup
+
+Firmware: **Momentum** (this suite was tested against the BadUSB_MSC FAP built for mntm-012 / API 87.1). A different firmware API needs a rebuild of the FAP. The `.txt` payloads themselves are HID-only and do not depend on a Flipper mount command.
+
+1. Copy the `.txt` files from this folder onto the Flipper SD card (the path can be `badusb/Forensic/Win/forensic_suite/` or any BadUSB folder the app can see).
+2. Use a US English keyboard layout on the target, and an English UAC prompt. Confirmation is `ALT y`.
+3. The operator account must be allowed to elevate (local admin). BitLocker protector recovery and some registry views will be incomplete without elevation.
+4. Keep the Flipper plugged in, with **BadUSB MSC** open, until collection finishes and you have ejected the volume. Closing the app or unplugging before eject can corrupt the 8 MiB image.
+
+The FAP is a v0.1 community app. Prove it on a lab host before live triage. A larger disk requires a matching FAP / `drive.img` rebuild, not a change to these `.txt` files.
+
+## How to run
+
+### One-button full triage
+
+1. Confirm the entire `payloads\` folder is already on `BADUSBMSC` from the one-time lab copy (including `00_forensic_triage_all.ps1`).
+2. On the logged-in, unlocked Windows host, launch **BadUSB MSC** and wait for the `BADUSBMSC` letter.
+3. In the app, open `00_forensic_triage_all.txt` and run it.
+4. Approve UAC (`ALT y` is sent automatically on an English prompt; be ready to confirm if the layout or timing misses).
+5. An elevated PowerShell window stays visible. It waits up to 150 seconds for the `BADUSBMSC` volume and `payloads\00_forensic_triage_all.ps1`, then collects every module.
+6. When `DONE.txt` appears (or the window finishes), safely eject `BADUSBMSC`, close the app, and collect:
+
+   `Evidence\<ComputerName>_<MM-dd-yyyy_HH-mm-ss>\`
+
+   Subfolders:
+
+   - `Bitlocker_Key_Recovery\`
+   - `System_Triage\`
+   - `Process_Network\`
+   - `Browser_Paths\`
+   - `USB_PnP_History\`
+   - `Crypto_Hints\`
+   - `Time_Skew\`
+
+   `DONE.txt` at the session root means the all-in-one script finished and flushed for five seconds.
+
+### Individual modules (`01`–`07`)
+
+Run `01_...` through `07_...` the same way when you only need one collection. Each still elevates, waits for `payloads\` on `BADUSBMSC`, writes `Evidence\<ComputerName>_<stamp>\<Module>\`, and writes `DONE.txt` in that module folder. These launchers fail closed if the volume has no matching `payloads\` script — that is the usual reason a module such as time skew finishes with no files on `BADUSBMSC`.
+
+### BitLocker exfil (`bitlocker_keys_exfil.txt`)
+
+Use this when you only need BitLocker keys written to `BADUSBMSC`. It is a **short launcher**, not an embedded collector (the old long EncodedCommand was mistyped over HID and raised a PowerShell parse error). After the one-time lab copy of `payloads\`, it elevates, waits up to **150 seconds** for a volume labeled `BADUSBMSC`, and runs `payloads\bitlocker_keys_exfil.ps1` if present, otherwise `payloads\01_bitlocker_keys.ps1`. Output is:
+
+`Evidence\<ComputerName>_MM-dd-yyyy_HH-mm-ss\Bitlocker_Key_Recovery\BLKeys.txt`
+
+and `DONE.txt` in that folder. If no `BADUSBMSC` letter with one of those scripts appears, it exits without writing anything on the host.
+
+Use `01_bitlocker_keys.txt` when you want the module collector from the normal suite (`payloads\01_bitlocker_keys.ps1`). Both require `payloads\` on the volume.
+
+### Photograph BitLocker keys (`bitlocker_keys_display.txt`)
+
+Photo-documentation fallback when a write destination is not available, or when you need an on-screen record in addition to a file copy.
+
+1. Run `bitlocker_keys_display.txt` (stock BadUSB or BadUSB_MSC).
+2. Approve UAC if prompted (`ALT y` is sent on an English prompt).
+3. An elevated PowerShell window titled **BITLOCKER KEYS - PHOTO THIS WINDOW** prints `manage-bde -status` and `manage-bde -protectors -get` for every filesystem letter, with large separators.
+4. Photograph the screen. The window stays open for **five minutes** after the output. Nothing is written to the host disk or to the virtual volume.
+
+## UAC and keyboard
+
+Elevation sequence:
+
+1. `GUI r` (Win+R)
+2. `powershell -NoP`
+3. `CTRL-SHIFT ENTER`
+4. `DELAY 5000` then `ALT y`
+5. A few Backspaces in case `y` landed in the prompt (no UAC, or already elevated)
+6. Type `powershell -NoP -EncodedCommand <launcher>` into the elevated window and Enter
+
+This assumes a US keyboard and an English UAC dialog (`Yes` / `ALT y`). A different locale or a Secure Desktop timing miss will leave the launcher un-elevated or untyped. Watch the screen.
+
+## No host writes / fail closed
+
+- File output path, when used, is only `<BADUSBMSC letter>\Evidence\...`.
+- There is no debug log under `C:\Users\Public`, no Desktop copy, and no temp file on the host.
+- For `00`–`07` and `bitlocker_keys_exfil.txt`, if no `BADUSBMSC` volume with the payload script appears within **150 seconds**, the launcher prints a failure message in the PowerShell window and exits without writing files.
+- `bitlocker_keys_display.txt` writes no files at all.
+- `Set-ExecutionPolicy -Scope Process` is memory-only for that process (short launchers).
+
+Unavoidable side effects (document them): keystrokes, an elevated PowerShell window, possible prefetch / command-history / event-log / pagefile / USB-enumeration artifacts from plugging in the Flipper. The scripts do not intentionally create host files.
+
+## Output layout
+
+```
+BADUSBMSC (BadUSB_MSC 8 MiB virtual disk)
+├── payloads\                 (required preload for 00-07 and bitlocker_keys_exfil)
+│   ├── 00_forensic_triage_all.ps1
+│   ├── 01_bitlocker_keys.ps1
+│   ├── bitlocker_keys_exfil.ps1
+│   └── ...
+└── Evidence\
+    └── COMPUTERNAME_MM-dd-yyyy_HH-mm-ss\
+        ├── DONE.txt                  (00 only, session root)
+        ├── Bitlocker_Key_Recovery\
+        │   └── BLKeys.txt
+        ├── System_Triage\
+        │   ├── systeminfo.txt
+        │   ├── whoami_all.txt
+        │   ├── net_user.txt
+        │   ├── net_localgroup_administrators.txt
+        │   ├── ipconfig_all.txt
+        │   ├── route_print.txt
+        │   ├── netstat_ano.txt
+        │   ├── net_share.txt
+        │   ├── schtasks.txt          (truncated if huge)
+        │   └── services.txt
+        ├── Process_Network\
+        │   ├── get_process.txt
+        │   ├── net_tcp_connection.txt
+        │   ├── tasklist_v.txt
+        │   └── arp.txt
+        ├── Browser_Paths\
+        │   └── browser_paths.txt
+        ├── USB_PnP_History\
+        │   ├── reg_usbstor.txt
+        │   ├── reg_usb.txt
+        │   ├── reg_mounteddevices.txt
+        │   └── reg_enum_usb.txt
+        ├── Crypto_Hints\
+        │   └── crypto_hints.txt
+        └── Time_Skew\
+            └── time_skew.txt
+```
+
+After eject and a clean app exit, the authoritative image is `SD Card/apps_data/badusb_msc/drive.img`. Hash it.
+
+## Caveats
+
+- Validate on a lab Windows box before field use. PowerShell and payload encoding were checked on Linux (UTF-16LE encode/decode, no `$` / `%` in BadUSB text, fail-closed logic review).
+- `schtasks /query /fo LIST /v` and `reg query ... /s` can be large; outputs cap around 120,000 characters because of the 8 MiB volume.
+- The crypto file search is a 30-second, shallow pass (profile root, Desktop, Documents, Downloads). It will miss containers elsewhere.
+- Browser collection lists profile folders only. It does not copy or open `Cookies`, `History`, `places.sqlite`, or other DBs.
+- `Get-NetTCPConnection` falls back to `netstat -ano` when the cmdlet is missing.
+- A PowerShell window is left open on the exam host after a file-writing script exits (memory only). Close it after the script finishes. `bitlocker_keys_display.txt` leaves its window open for five minutes on purpose so it can be photographed; close it after you have the photos.
+- If UAC is not approved, the launcher never runs and nothing is written.
+- Pre-existing host PowerShell transcription or EDR may still record the session; that is a host configuration, not a file this suite creates.
+- If automount is disabled, the disk can appear without a letter and the script will fail closed (it retries for 150 seconds until a letter is assigned). Do not write a workaround file to the host.
+
+## Optional / legacy: evidence.img
+
+`evidence.img` is **not** used by the current BadUSB_MSC payloads. It remains in the suite for lab work with the Flipper Mass Storage **app** (not BadUSB) or other firmware that can present an image as a disk labeled `EVIDENCE`. Do not replace `apps_data/badusb_msc/drive.img` with this 16 MiB file (wrong size and label).
+
+To rebuild the optional image from this folder (Linux):
+
+```bash
+python3 create_evidence_img.py evidence.img
+```
+
+## Regenerating payloads
+
+After editing a launcher or collector:
+
+```bash
+python3 build_payloads.py
+```
+
+That rebuilds `00`–`07`, `bitlocker_keys_exfil.txt`, and `bitlocker_keys_display.txt`, refreshes `src\launchers\`, syncs `src\common.ps1` into the `00`–`07` collectors, and recopies collectors (including `bitlocker_keys_exfil.ps1`) into `payloads\`. Recopy the loose `payloads\` folder onto the `BADUSBMSC` volume after a rebuild.
+
+## Legal
+
+Use only on systems you are lawfully authorized to examine. Running these payloads on a machine without authority is unauthorized access. Treat BitLocker recovery protectors as highly sensitive evidence.

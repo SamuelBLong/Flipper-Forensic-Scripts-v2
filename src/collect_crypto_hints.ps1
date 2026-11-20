@@ -1,0 +1,86 @@
+function Collect-CryptoHints {
+    param($Dir)
+    Save-Cmd $Dir 'crypto_hints.txt' {
+        $sb = New-Object System.Text.StringBuilder
+        $pattern = 'bitlocker|veracrypt|truecrypt|keepass|1password|lastpass|diskcryptor'
+        [void]$sb.AppendLine('Encrypted-container and password-manager hints')
+        [void]$sb.AppendLine('Host: ' + $env:COMPUTERNAME)
+        [void]$sb.AppendLine('Collected: ' + (Get-Date).ToString('o'))
+        [void]$sb.AppendLine('Pattern: ' + $pattern)
+        [void]$sb.AppendLine('')
+
+        [void]$sb.AppendLine('======== Matching services ========')
+        $svcs = @(Get-Service | Where-Object { $_.Name -match $pattern -or $_.DisplayName -match $pattern })
+        if ($svcs) {
+            [void]$sb.AppendLine(($svcs | Format-Table -AutoSize Name, Status, StartType, DisplayName | Out-String -Width 240))
+        } else {
+            [void]$sb.AppendLine('(none matched)')
+        }
+
+        [void]$sb.AppendLine('======== Matching processes ========')
+        $procs = @(Get-Process | Where-Object { $_.ProcessName -match $pattern -or (($_.Path + '') -match $pattern) })
+        if ($procs) {
+            [void]$sb.AppendLine(($procs | Select-Object Id, ProcessName, Path | Format-Table -AutoSize | Out-String -Width 240))
+        } else {
+            [void]$sb.AppendLine('(none matched)')
+        }
+
+        [void]$sb.AppendLine('======== Common program paths (Test-Path only) ========')
+        $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432, $env:LOCALAPPDATA, $env:APPDATA) | Where-Object { $_ }
+        $bins = @(
+            'VeraCrypt\VeraCrypt.exe',
+            'TrueCrypt\TrueCrypt.exe',
+            'DiskCryptor\dcrypt.exe',
+            'KeePass Password Safe 2\KeePass.exe',
+            'KeePass Password Safe\KeePass.exe',
+            'KeePassXC\KeePassXC.exe',
+            '1Password\1Password.exe',
+            '1Password 8\1Password.exe',
+            'LastPass\lastpass.exe'
+        )
+        $foundBin = $false
+        foreach ($root in $roots) {
+            foreach ($bin in $bins) {
+                $p = Join-Path $root $bin
+                if (Test-Path $p) {
+                    $foundBin = $true
+                    [void]$sb.AppendLine('EXISTS  ' + $p)
+                }
+            }
+        }
+        if (-not $foundBin) { [void]$sb.AppendLine('(no common install paths found)') }
+
+        [void]$sb.AppendLine('')
+        [void]$sb.AppendLine('======== manage-bde -status ========')
+        [void]$sb.AppendLine(((manage-bde -status 2>&1) | Out-String))
+
+        [void]$sb.AppendLine('======== Container-like files (.hc .vc .tc .kdbx) ========')
+        [void]$sb.AppendLine('Quick listing: profile root (non-recursive) plus Desktop, Documents, Downloads (depth 4).')
+        $limit = (Get-Date).AddSeconds(30)
+        $extPat = '^\.(hc|vc|tc|kdbx)$'
+        $hits = @()
+        $userDirs = @()
+        if (Test-Path 'C:\Users') { $userDirs = @(Get-ChildItem 'C:\Users' -Directory -ErrorAction SilentlyContinue) }
+        foreach ($u in $userDirs) {
+            if ((Get-Date) -gt $limit) { break }
+            Get-ChildItem -Path $u.FullName -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match $extPat } | ForEach-Object { $hits += $_.FullName }
+            foreach ($sub in @('Desktop', 'Documents', 'Downloads')) {
+                if ((Get-Date) -gt $limit) { break }
+                $p = Join-Path $u.FullName $sub
+                if (Test-Path $p) {
+                    Get-ChildItem -Path $p -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -match $extPat } | ForEach-Object { $hits += $_.FullName }
+                }
+            }
+        }
+        $hits = $hits | Select-Object -Unique
+        if ($hits) {
+            foreach ($h in $hits) { [void]$sb.AppendLine($h) }
+        } else {
+            [void]$sb.AppendLine('(none found in the quick search window)')
+        }
+        if ((Get-Date) -gt $limit) {
+            [void]$sb.AppendLine('[search stopped at 30 second cap]')
+        }
+        $sb.ToString()
+    }
+}
