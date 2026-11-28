@@ -1,0 +1,52 @@
+name: lint-powershell
+
+# Static analysis of every PowerShell source with PSScriptAnalyzer.
+# Fails the build on Error / ParseError findings; warnings are reported but
+# do not fail CI.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  psscriptanalyzer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force
+
+      - name: Analyze *.ps1
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path . -Recurse -Filter *.ps1 -File |
+                   Where-Object { $_.FullName -notmatch [regex]::Escape([IO.Path]::DirectorySeparatorChar + '.git' + [IO.Path]::DirectorySeparatorChar) }
+          if (-not $files) { Write-Host 'No .ps1 files found.'; exit 0 }
+
+          $results = foreach ($f in $files) {
+            Invoke-ScriptAnalyzer -Path $f.FullName -Severity @('Error','Warning','Information')
+          }
+
+          if ($results) {
+            $results | Sort-Object Severity, ScriptName, Line |
+              Format-Table Severity, ScriptName, Line, RuleName, Message -AutoSize -Wrap | Out-String | Write-Host
+          } else {
+            Write-Host 'PSScriptAnalyzer: no findings.'
+          }
+
+          $fatal = @($results | Where-Object { $_.Severity -in @('Error','ParseError') })
+          Write-Host ("PSScriptAnalyzer: {0} error(s), {1} total finding(s)." -f $fatal.Count, @($results).Count)
+          if ($fatal.Count -gt 0) {
+            Write-Error ("PSScriptAnalyzer found {0} error-severity finding(s)." -f $fatal.Count)
+            exit 1
+          }
