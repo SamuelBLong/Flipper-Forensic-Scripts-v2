@@ -23,7 +23,7 @@ These BadUSB payloads collect live Windows triage data and write it **only** to 
 
 If Windows never assigns a letter to a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`; a newly appeared removable letter is only a fallback), the scripts **fail closed** and write nothing on the host disk.
 
-The default BadUSB_MSC image is about **8 MiB FAT16**. Keep collections small, or use a larger `drive.img` if you have one (see **Larger BADUSBMSC image** below). Prefer BitLocker-only or a single module over a full `00` run when space is tight.
+This suite ships a prebuilt **32 MiB** BadUSB_MSC FAP (`badusb_msc_32mib.fap`) and a matching `drive_32mib.img.gz` (both on the [Releases](../../releases) page). With that FAP installed the `BADUSBMSC` volume is about **32 MiB FAT**. The *stock/upstream* BadUSB_MSC FAP defaults to only about **8 MiB** — if you run that one instead, keep collections small (see **Image size** below). Prefer BitLocker-only or a single module over a full `00` run when space is tight on a small image.
 
 Keystroke injection still changes **volatile memory**. Capture RAM first when the exam depends on a faithful memory image.
 
@@ -67,7 +67,7 @@ Keystroke injection still changes **volatile memory**. Capture RAM first when th
 | `src\*.ps1` | Reviewed PowerShell sources that actually collect the data (includes the BitLocker collector) |
 | `src\launchers\*.ps1` | Short launchers encoded into the `00`–`07` and `bitlocker_keys_exfil.txt` payloads (kept under ~3000-character command lines) |
 | `build_payloads.py` | Regenerates the BadUSB `.txt` files, launchers, and the loose `payloads\` folder |
-| `evidence.img` | Optional / legacy 16 MiB MBR + FAT32 image labeled `EVIDENCE`. **Not** used by BadUSB_MSC (that app uses its own 8 MiB `drive.img` labeled `BADUSBMSC`) |
+| `evidence.img` | Optional / legacy 16 MiB MBR + FAT32 image labeled `EVIDENCE`. **Not** used by BadUSB_MSC (that app uses its own `drive.img` labeled `BADUSBMSC` — ~32 MiB with this suite's FAP, ~8 MiB stock) |
 | `create_evidence_img.py` | Optional / legacy: regenerates `evidence.img` |
 | `attackmode\` | Retired. HID-only parent payloads replace these |
 
@@ -95,15 +95,13 @@ Because BadUSB_MSC presents the disk **before** the keyboard payload runs, the v
 
 `bitlocker_keys_display.txt` is the remaining embedded exception: a display-only script with no file writes. Use it when you need a photographic record of recovery protectors, including when `payloads\` is not on the volume.
 
-## 8 MiB space limit
+## Image size
 
-The stock BadUSB_MSC FAP creates an about **8 MiB** `drive.img`. Text outputs are truncated around 120,000 characters per file to reduce the chance of filling that default volume. A full `00` run can still exhaust 8 MiB (large `schtasks`, services, or USB registry dumps). If a write fails, eject, copy off whatever landed under `Evidence\`, clear space, and rerun individual modules. Prefer `bitlocker_keys_exfil.txt` or `01`–`07` one at a time. Copy evidence off and empty `Evidence\` between hosts or large runs.
+This suite ships a **32 MiB** FAP (`badusb_msc_32mib.fap`) and its `drive_32mib.img.gz`, so the `BADUSBMSC` volume is about **32 MiB**. The *stock/upstream* BadUSB_MSC FAP is only about **8 MiB**. Text outputs are truncated around 120,000 characters per file regardless, to reduce the chance of filling a small volume. A full `00` run can still exhaust the disk on the 8 MiB stock image (large `schtasks`, services, or USB registry dumps), and a very large host can approach even 32 MiB. If a write fails, eject, copy off whatever landed under `Evidence\`, clear space, and rerun individual modules. Prefer `bitlocker_keys_exfil.txt` or `01`–`07` one at a time. Copy evidence off and empty `Evidence\` between hosts or large runs.
 
-## Larger BADUSBMSC image
+## Building a different-sized image
 
-Now that Twin Duck (HID + MSC) is working, the virtual disk **can be enlarged**. The 8 MiB size is a **BadUSB_MSC FAP / image-creation setting**, not something these `.txt` payloads control. Do **not** replace `apps_data/badusb_msc/drive.img` with this suite’s legacy 16 MiB `evidence.img` (wrong size and label; the FAP has already rejected a mismatched image). A larger `drive.img` has to be built to the size the FAP expects, or the FAP itself has to be rebuilt to create a bigger disk.
-
-If you want more room for a full `00` triage, ask for a FAP rebuild / a matching larger `drive.img` (for example 32–64 MiB, or more if the SD and the app allow it). After a larger image is installed, these same payloads still resolve the volume by the `BADUSBMSC` label. Until then, keep collections small on the default 8 MiB disk.
+The volume size is a **BadUSB_MSC FAP / image-creation setting**, not something these `.txt` payloads control. This repo already provides a 32 MiB build; to go larger (for example 64 MiB, or more if the SD and the app allow it), the FAP has to be rebuilt to create a bigger disk and a matching `drive.img` built to the size the FAP expects. Do **not** replace `apps_data/badusb_msc/drive.img` with this suite’s legacy 16 MiB `evidence.img` (wrong size and label; the FAP rejects a mismatched image). After any larger image is installed, these same payloads still resolve the volume by the `BADUSBMSC` label.
 
 ## RAM-first workflow
 
@@ -122,7 +120,7 @@ Firmware: **Momentum** (this suite was tested against the BadUSB_MSC FAP built f
 1. Copy the `.txt` files from this folder onto the Flipper SD card (the path can be `badusb/Forensic/Win/forensic_suite/` or any BadUSB folder the app can see).
 2. Use a US English keyboard layout on the target, and an English UAC prompt. Confirmation is `ALT y`.
 3. The operator account must be allowed to elevate (local admin). BitLocker protector recovery and some registry views will be incomplete without elevation.
-4. Keep the Flipper plugged in, with **BadUSB MSC** open, until collection finishes and you have ejected the volume. Closing the app or unplugging before eject can corrupt the 8 MiB image.
+4. Keep the Flipper plugged in, with **BadUSB MSC** open, until collection finishes and you have ejected the volume. Closing the app or unplugging before eject can corrupt the image.
 
 The FAP is a v0.1 community app. Prove it on a lab host before live triage. A larger disk requires a matching FAP / `drive.img` rebuild, not a change to these `.txt` files.
 
@@ -200,7 +198,7 @@ Unavoidable side effects (document them): keystrokes, an elevated PowerShell win
 ## Output layout
 
 ```
-BADUSBMSC (BadUSB_MSC 8 MiB virtual disk)
+BADUSBMSC (BadUSB_MSC virtual disk; ~32 MiB with this suite's FAP, ~8 MiB stock)
 ├── payloads\                 (required preload for 00-07 and bitlocker_keys_exfil)
 │   ├── 00_forensic_triage_all.ps1
 │   ├── 01_bitlocker_keys.ps1
@@ -245,7 +243,7 @@ After eject and a clean app exit, the authoritative image is `SD Card/apps_data/
 ## Caveats
 
 - Validate on a lab Windows box before field use. PowerShell and payload encoding were checked on Linux (UTF-16LE encode/decode, no `$` / `%` in BadUSB text, fail-closed logic review).
-- `schtasks /query /fo LIST /v` and `reg query ... /s` can be large; outputs cap around 120,000 characters because of the 8 MiB volume.
+- `schtasks /query /fo LIST /v` and `reg query ... /s` can be large; outputs cap around 120,000 characters to protect a small volume (the stock ~8 MiB image).
 - The crypto file search is a 30-second, shallow pass (profile root, Desktop, Documents, Downloads). It will miss containers elsewhere.
 - Browser collection lists profile folders only. It does not copy or open `Cookies`, `History`, `places.sqlite`, or other DBs.
 - `Get-NetTCPConnection` falls back to `netstat -ano` when the cmdlet is missing.
