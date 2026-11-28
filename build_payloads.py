@@ -74,7 +74,9 @@ HOST_WRITE_RE = re.compile(
     r"""(?ix)
     Users\\Public
     | \\Desktop\\
-    | Start-Transcript
+    # Start-Transcript is allowed only when it targets the fail-closed evidence
+    # root transcript ($global:__transcript); any other transcript is a host write.
+    | Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)
     | \$env:TEMP
     | \$env:TMP
     | Out-File\s+[^$]
@@ -292,7 +294,7 @@ def validate_ps(name: str, ps1: str) -> None:
         r"C:\\Windows\\Temp",
         r"\\\\Temp\\\\",
         r"BLKeys_debug",
-        r"Start-Transcript",
+        r"Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)",  # host-dir transcripts only; evidence-root transcript is allowed
     ):
         if re.search(pat, ps1, re.I):
             raise SystemExit(f"{name}: forbidden path/token {pat}")
@@ -343,7 +345,7 @@ def validate_no_host_writes(name: str, ps1: str) -> None:
         r"C:\\Windows\\Temp",
         r"\\\\Temp\\\\",
         r"BLKeys_debug",
-        r"Start-Transcript",
+        r"Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)",  # host-dir transcripts only; evidence-root transcript is allowed
         r"Out-File",
         r"Tee-Object",
         r"Set-Content",

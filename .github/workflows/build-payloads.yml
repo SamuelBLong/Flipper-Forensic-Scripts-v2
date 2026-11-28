@@ -1,0 +1,54 @@
+name: build-payloads
+
+# payloads/ is no longer tracked in git (src/*.ps1 is the source of truth).
+# This workflow regenerates it with build_payloads.py and publishes it as a
+# downloadable artifact so consumers never need the checked-in copies.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      - name: Regenerate payloads from src
+        run: python3 build_payloads.py
+
+      - name: Verify payloads/ mirror matches src/
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          for src in src/*.ps1; do
+            name="$(basename "$src")"
+            out="payloads/$name"
+            if [ ! -f "$out" ]; then
+              # Not every src file is mirrored into payloads/ (e.g. display-only
+              # collectors); only compare the ones the build actually emits.
+              continue
+            fi
+            if ! diff -q "$src" "$out" >/dev/null; then
+              echo "::error file=$out::payloads/$name differs from src/$name"
+              status=1
+            fi
+          done
+          exit $status
+
+      - name: Upload payloads artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: payloads
+          path: payloads/
+          if-no-files-found: error
