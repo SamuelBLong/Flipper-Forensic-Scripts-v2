@@ -1,6 +1,23 @@
 # Flipper Zero / Momentum Forensic Suite (BadUSB_MSC)
 
-Authorized digital-forensics use only (warrant, consent, or other lawful authority).
+## ⚠️ Scope and authorization
+
+**Authorized digital-forensics use only.** These tools perform keystroke
+injection and live collection on a running Windows host. Use them **only** on
+systems you own or are explicitly authorized to examine under a warrant,
+written consent, or other lawful authority. You are responsible for operating
+within the law and the terms of your engagement.
+
+- **Intended scope:** authorized incident response, DFIR lab work, and
+  consented triage of Windows endpoints.
+- **Out of scope:** any access to systems without authorization. Unauthorized
+  use may violate computer-misuse, wiretap, and privacy laws.
+- Keystroke injection alters **volatile memory**; capture RAM first when the
+  examination depends on a faithful memory image.
+- Collection **fails closed**: if the `BADUSBMSC` evidence volume is not
+  present, the scripts write nothing to the host disk.
+
+Provided **as is**, without warranty, under the [MIT License](LICENSE).
 
 These BadUSB payloads collect live Windows triage data and write it **only** to the **BadUSB_MSC** composite volume labeled `BADUSBMSC`. The Flipper types a **keyboard** payload while that virtual disk is already mounted by the [BadUSB_MSC](https://github.com/ZombieDolphin/BadUSB_MSC) FAP (true Twin Duck: HID + MSC at once). The scripts do **not** use `MASS_STORAGE_MOUNT`, `MASS_STORAGE_UMOUNT`, or Hak5 `ATTACKMODE`.
 
