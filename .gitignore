@@ -1,0 +1,15 @@
+# Build / evidence artifacts — distributed via GitHub Releases, not tracked in git.
+# See the repo Releases page for the FAP, drive image, and evidence image (with SHA256SUMS).
+*.img
+*.img.gz
+*.fap
+
+# Generated BadUSB payload mirror — src/*.ps1 is the source of truth; build_payloads.py
+# regenerates payloads/ (CI builds it as an artifact). See PR de-duplicating these.
+/payloads/
+
+# Local output / scratch
+Evidence/
+*.log
+__pycache__/
+*.pyc

@@ -56,6 +56,20 @@ Keystroke injection still changes **volatile memory**. Capture RAM first when th
 
 Older `08_msc_mount_test*.txt` scripts are removed. Stock Momentum `MASS_STORAGE_MOUNT` is not part of this workflow.
 
+## Binary assets (Releases, not git)
+
+Large binaries are **not** tracked in git. They are published on the repository's
+[Releases](../../releases) page, each with a published SHA256 so you can verify integrity:
+
+| Asset | Purpose |
+| --- | --- |
+| `badusb_msc_32mib.fap` | Prebuilt BadUSB_MSC FAP that presents a 32 MiB `BADUSBMSC` volume |
+| `drive_32mib.img.gz` | Gzipped 32 MiB FAT `drive.img` for that FAP |
+| `evidence.img` | Optional / legacy 16 MiB `EVIDENCE` image (see below) |
+
+Download the asset you need from the latest release and verify its SHA256 before use.
+`evidence.img` can also be regenerated locally with `create_evidence_img.py`.
+
 ## Why the collectors live on the virtual disk
 
 A full multi-module collector encoded into one `powershell -EncodedCommand` line is longer than the Windows console command-line limit, and a long base64 blob is also easy for HID typing to mangle (that is what produced the BitLocker `ParserError` near `Win32_LogicalDisk` / `ForEach-Object`). The `00`–`07` and `bitlocker_keys_exfil.txt` BadUSB files therefore type only a **short launcher** (under ~3000 characters, with `DELAY 50` between chunks and `DELAY 1000` before Enter). The launcher waits **up to 150 seconds** for a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`) that contains `payloads\<script>.ps1` (or the script at the volume root). It then runs that reviewed script and writes output back to the same volume under `Evidence\...`. Nothing is staged on the host disk.
@@ -225,7 +239,9 @@ After eject and a clean app exit, the authoritative image is `SD Card/apps_data/
 
 ## Optional / legacy: evidence.img
 
-`evidence.img` is **not** used by the current BadUSB_MSC payloads. It remains in the suite for lab work with the Flipper Mass Storage **app** (not BadUSB) or other firmware that can present an image as a disk labeled `EVIDENCE`. Do not replace `apps_data/badusb_msc/drive.img` with this 16 MiB file (wrong size and label).
+`evidence.img` is **not** used by the current BadUSB_MSC payloads. It is published as a
+[release asset](../../releases) (not tracked in git) and can be regenerated with
+`create_evidence_img.py`. It remains available for lab work with the Flipper Mass Storage **app** (not BadUSB) or other firmware that can present an image as a disk labeled `EVIDENCE`. Do not replace `apps_data/badusb_msc/drive.img` with this 16 MiB file (wrong size and label).
 
 To rebuild the optional image from this folder (Linux):
 
