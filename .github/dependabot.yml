@@ -1,0 +1,16 @@
+# Dependabot version updates. Security updates and alerts are switched on separately in the
+# repository's Settings > Code security. This repository has no package manifests (PowerShell
+# payloads and two standard-library Python helpers), so only GitHub Actions are tracked.
+version: 2
+updates:
+  # Actions used by .github/workflows/ (pinned to commit SHAs; Dependabot updates the SHA and the
+  # version comment together).
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"

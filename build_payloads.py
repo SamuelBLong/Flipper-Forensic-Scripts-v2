@@ -21,7 +21,6 @@ from __future__ import annotations
 import base64
 import re
 import shutil
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -179,7 +178,7 @@ def encode_command(ps1: str) -> str:
 
 
 def chunk_b64(b64: str, width: int = 50) -> list[str]:
-    return [b64[i:i + width] for i in range(0, len(b64), width)]
+    return [b64[i : i + width] for i in range(0, len(b64), width)]
 
 
 def append_encoded_command(lines: list[str], b64: str) -> None:
@@ -253,7 +252,7 @@ def validate_no_dollar_percent(name: str, text: str) -> None:
         if "$" in line or "%" in line:
             raise SystemExit(f"{name}:{i} contains a dollar or percent sign: {line}")
         if line.startswith("STRING ") and "EncodedCommand" not in line and "powershell" not in line:
-            payload = line[len("STRING "):]
+            payload = line[len("STRING ") :]
             if payload.startswith(" "):
                 payload = payload[1:]
             if payload and not re.fullmatch(r"[A-Za-z0-9+/=]+", payload):
@@ -323,7 +322,7 @@ def extract_b64_from_ducky(text: str) -> str:
         if not started:
             continue
         if line.startswith("STRING "):
-            chunk = line[len("STRING "):]
+            chunk = line[len("STRING ") :]
             if chunk.startswith(" "):
                 chunk = chunk[1:]
             parts.append(chunk)
@@ -455,14 +454,21 @@ def validate_launcher_ps(name: str, launch_ps: str, script_names: list[str]) -> 
     cmdline = "powershell -NoP -EncodedCommand " + b64
     if len(cmdline) > MAX_LAUNCHER_CMDLINE:
         raise SystemExit(
-            f"{name} encoded launcher is too long for HID typing "
-            f"({len(cmdline)} > {MAX_LAUNCHER_CMDLINE})"
+            f"{name} encoded launcher is too long for HID typing ({len(cmdline)} > {MAX_LAUNCHER_CMDLINE})"
         )
     decode_check(launch_ps, b64)
     return b64, cmdline
 
 
-def write_short_ducky(ducky_name: str, launch_ps: str, b64: str, cmdline: str, *, title: str | None = None, rem_extra: list[str] | None = None) -> None:
+def write_short_ducky(
+    ducky_name: str,
+    launch_ps: str,
+    b64: str,
+    cmdline: str,
+    *,
+    title: str | None = None,
+    rem_extra: list[str] | None = None,
+) -> None:
     ducky = make_ducky(ducky_name, b64, title=title, rem_extra=rem_extra)
     validate_ducky(ducky_name, ducky)
     extracted = extract_b64_from_ducky(ducky)
@@ -471,7 +477,9 @@ def write_short_ducky(ducky_name: str, launch_ps: str, b64: str, cmdline: str, *
     decode_check(launch_ps, extracted)
     out = ROOT / ducky_name
     out.write_text(ducky, encoding="ascii")
-    print(f"wrote {ducky_name}  bytes={out.stat().st_size}  b64={len(b64)}  cmdline={len(cmdline)}  decoded={len(launch_ps)}")
+    print(
+        f"wrote {ducky_name}  bytes={out.stat().st_size}  b64={len(b64)}  cmdline={len(cmdline)}  decoded={len(launch_ps)}"
+    )
 
 
 def sync_common_into_collectors() -> None:

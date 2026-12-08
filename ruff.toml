@@ -1,0 +1,7 @@
+# Shared lint/format baseline (see .pre-commit-config.yaml), same as IOT-Dump-Analyzer.
+# Covers the two Python helpers; the PowerShell sources are linted by PSScriptAnalyzer (lint-powershell.yml).
+line-length = 120
+
+[lint]
+select = ["E4", "E7", "E9", "F", "I"]
+ignore = ["E402", "E731", "E741"]

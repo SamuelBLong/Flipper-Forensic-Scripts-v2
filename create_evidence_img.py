@@ -10,7 +10,6 @@ Windows should assign a drive letter and show the volume label EVIDENCE.
 from __future__ import annotations
 
 import struct
-import sys
 import time
 from pathlib import Path
 
@@ -95,14 +94,13 @@ def _dir_entry(name11: bytes, attr: int, cluster: int, size: int, date: int, fti
 
 def _lfn_entries(long_name: str, name11: bytes) -> list[bytes]:
     # UTF-16 code units plus a terminating NUL if it does not fill a 13-char slot exactly
-    units = list(long_name.encode("utf-16le"))
     # encode gives bytes; convert to uint16
     chars = list(long_name.encode("utf-16le"))
     u16 = [chars[i] | (chars[i + 1] << 8) for i in range(0, len(chars), 2)]
     u16.append(0x0000)
     while len(u16) % 13 != 0:
         u16.append(0xFFFF)
-    chunks = [u16[i:i + 13] for i in range(0, len(u16), 13)]
+    chunks = [u16[i : i + 13] for i in range(0, len(u16), 13)]
     chk = lfn_checksum(name11)
     entries = []
     for idx, chunk in enumerate(chunks, start=1):
@@ -111,9 +109,11 @@ def _lfn_entries(long_name: str, name11: bytes) -> list[bytes]:
             seq |= 0x40
         data = bytearray(32)
         data[0] = seq
+
         def pack_chars(offset: int, values: list[int]) -> None:
             for i, v in enumerate(values):
                 struct.pack_into("<H", data, offset + i * 2, v)
+
         pack_chars(1, chunk[0:5])
         data[11] = 0x0F
         data[12] = 0
@@ -151,7 +151,7 @@ def _compute_fat_layout(partition_sectors: int) -> tuple[int, int]:
 def _boot_sector(partition_sectors: int, fat_sectors: int, serial: int, label: str, hidden: int) -> bytes:
     lab = _pad_label(label)
     boot = bytearray(SECTOR)
-    boot[0:3] = b"\xEB\x58\x90"
+    boot[0:3] = b"\xeb\x58\x90"
     boot[3:11] = b"MSDOS5.0"
     struct.pack_into("<H", boot, 0x0B, SECTOR)
     boot[0x0D] = SECTORS_PER_CLUSTER
@@ -177,11 +177,13 @@ def _boot_sector(partition_sectors: int, fat_sectors: int, serial: int, label: s
     boot[0x47:0x52] = lab
     boot[0x52:0x5A] = b"FAT32   "
     boot[0x5A:0x1FE] = b"\x90" * (0x1FE - 0x5A)
-    stub = b"\x0E\x1F\xBE\x77\x7C\xAC\x22\xC0\x74\x0B\x56\xB4\x0E\xBB\x07\x00\xCD\x10\x5E\xEB\xF0\x32\xE4\xCD\x16\xCD\x19"
-    boot[0x5A:0x5A + len(stub)] = stub
+    stub = (
+        b"\x0e\x1f\xbe\x77\x7c\xac\x22\xc0\x74\x0b\x56\xb4\x0e\xbb\x07\x00\xcd\x10\x5e\xeb\xf0\x32\xe4\xcd\x16\xcd\x19"
+    )
+    boot[0x5A : 0x5A + len(stub)] = stub
     msg = b"Non-bootable evidence image."
-    boot[0x77:0x77 + len(msg)] = msg
-    boot[0x1FE:0x200] = b"\x55\xAA"
+    boot[0x77 : 0x77 + len(msg)] = msg
+    boot[0x1FE:0x200] = b"\x55\xaa"
     return bytes(boot)
 
 
@@ -200,10 +202,10 @@ def _mbr(partition_sectors: int, start: int) -> bytes:
     mbr[0x1BE] = 0x00
     mbr[0x1BF:0x1C2] = b"\x00\x02\x00"
     mbr[0x1C2] = 0x0C
-    mbr[0x1C3:0x1C6] = b"\xFE\xFF\xFF"
+    mbr[0x1C3:0x1C6] = b"\xfe\xff\xff"
     struct.pack_into("<I", mbr, 0x1C6, start)
     struct.pack_into("<I", mbr, 0x1CA, partition_sectors)
-    mbr[0x1FE:0x200] = b"\x55\xAA"
+    mbr[0x1FE:0x200] = b"\x55\xaa"
     return bytes(mbr)
 
 
@@ -227,9 +229,7 @@ class Fat32Image:
         self.dirs: dict[int, list[bytes]] = {ROOT_CLUSTER: []}
         self.used83: dict[int, set[bytes]] = {ROOT_CLUSTER: set()}
         # Volume label in root
-        self.dirs[ROOT_CLUSTER].append(
-            _dir_entry(_pad_label(label), 0x08, 0, 0, self.date, self.ftime)
-        )
+        self.dirs[ROOT_CLUSTER].append(_dir_entry(_pad_label(label), 0x08, 0, 0, self.date, self.ftime))
 
     def alloc_cluster(self) -> int:
         n = self.next_free
@@ -244,7 +244,7 @@ class Fat32Image:
         if not data:
             data = b"\x00"
         cs = SECTOR * SECTORS_PER_CLUSTER
-        chunks = [data[i:i + cs] for i in range(0, len(data), cs)]
+        chunks = [data[i : i + cs] for i in range(0, len(data), cs)]
         first = None
         prev = None
         for chunk in chunks:
@@ -277,7 +277,7 @@ class Fat32Image:
             chain.append(n)
         padded = entries.ljust(len(chain) * cs, b"\x00")
         for i, cl in enumerate(chain):
-            self.cluster_data[cl] = bytearray(padded[i * cs:(i + 1) * cs])
+            self.cluster_data[cl] = bytearray(padded[i * cs : (i + 1) * cs])
 
     def _add_entries(self, dir_cluster: int, entries: list[bytes]) -> None:
         self.dirs[dir_cluster].extend(entries)
@@ -322,20 +322,27 @@ class Fat32Image:
 
         image = bytearray(self.size)
         image[0:SECTOR] = _mbr(self.partition_sectors, PARTITION_START)
-        image[PARTITION_START * SECTOR:(PARTITION_START + 1) * SECTOR] = boot
-        image[(PARTITION_START + FSINFO_SECTOR) * SECTOR:(PARTITION_START + FSINFO_SECTOR + 1) * SECTOR] = fsinfo
-        image[(PARTITION_START + BACKUP_BOOT_SECTOR) * SECTOR:(PARTITION_START + BACKUP_BOOT_SECTOR + 1) * SECTOR] = boot
-        image[(PARTITION_START + BACKUP_BOOT_SECTOR + FSINFO_SECTOR) * SECTOR:(PARTITION_START + BACKUP_BOOT_SECTOR + FSINFO_SECTOR + 1) * SECTOR] = fsinfo
+        image[PARTITION_START * SECTOR : (PARTITION_START + 1) * SECTOR] = boot
+        image[(PARTITION_START + FSINFO_SECTOR) * SECTOR : (PARTITION_START + FSINFO_SECTOR + 1) * SECTOR] = fsinfo
+        image[(PARTITION_START + BACKUP_BOOT_SECTOR) * SECTOR : (PARTITION_START + BACKUP_BOOT_SECTOR + 1) * SECTOR] = (
+            boot
+        )
+        image[
+            (PARTITION_START + BACKUP_BOOT_SECTOR + FSINFO_SECTOR) * SECTOR : (
+                PARTITION_START + BACKUP_BOOT_SECTOR + FSINFO_SECTOR + 1
+            )
+            * SECTOR
+        ] = fsinfo
         for i in range(NUM_FATS):
             start = (fat_offset + i * self.fat_sectors) * SECTOR
-            image[start:start + len(fat)] = fat
+            image[start : start + len(fat)] = fat
 
         def cluster_lba(n: int) -> int:
             return data_offset + (n - 2) * SECTORS_PER_CLUSTER
 
         for n, blob in self.cluster_data.items():
             lba = cluster_lba(n)
-            image[lba * SECTOR:lba * SECTOR + len(blob)] = blob
+            image[lba * SECTOR : lba * SECTOR + len(blob)] = blob
         return bytes(image)
 
 
@@ -402,7 +409,7 @@ def _read_chain(image: bytes, start_cluster: int, fat: list[int], data_offset: i
             raise RuntimeError("FAT loop")
         seen.add(c)
         lba = data_offset + (c - 2) * SECTORS_PER_CLUSTER
-        out.extend(image[lba * SECTOR:(lba + SECTORS_PER_CLUSTER) * SECTOR])
+        out.extend(image[lba * SECTOR : (lba + SECTORS_PER_CLUSTER) * SECTOR])
         c = fat[c] & 0x0FFFFFFF
     if size is not None:
         return bytes(out[:size])
@@ -410,7 +417,7 @@ def _read_chain(image: bytes, start_cluster: int, fat: list[int], data_offset: i
 
 
 def _parse_fat(image: bytes, fat_lba: int, fat_sectors: int) -> list[int]:
-    blob = image[fat_lba * SECTOR:(fat_lba + fat_sectors) * SECTOR]
+    blob = image[fat_lba * SECTOR : (fat_lba + fat_sectors) * SECTOR]
     return [struct.unpack_from("<I", blob, i)[0] for i in range(0, len(blob), 4)]
 
 
@@ -419,7 +426,7 @@ def _parse_dir(blob: bytes) -> list[tuple[str, int, int, int]]:
     items = []
     lfn_parts: list[str] = []
     for i in range(0, len(blob), 32):
-        ent = blob[i:i + 32]
+        ent = blob[i : i + 32]
         if not ent or ent[0] == 0x00:
             break
         if ent[0] == 0xE5:
@@ -466,7 +473,7 @@ def _parse_dir(blob: bytes) -> list[tuple[str, int, int, int]]:
 def extract_tree(path: Path) -> dict[str, bytes]:
     data = Path(path).read_bytes()
     start = struct.unpack_from("<I", data, 0x1C6)[0]
-    boot = data[start * SECTOR:(start + 1) * SECTOR]
+    boot = data[start * SECTOR : (start + 1) * SECTOR]
     reserved = struct.unpack_from("<H", boot, 0x0E)[0]
     fat_sectors = struct.unpack_from("<I", boot, 0x24)[0]
     root_cluster = struct.unpack_from("<I", boot, 0x2C)[0]
@@ -496,12 +503,12 @@ def extract_tree(path: Path) -> dict[str, bytes]:
 def verify_image(path: Path, src_dir: Path | None = None) -> None:
     src_dir = src_dir or (ROOT / "src")
     data = Path(path).read_bytes()
-    assert data[0x1FE:0x200] == b"\x55\xAA", "MBR signature missing"
+    assert data[0x1FE:0x200] == b"\x55\xaa", "MBR signature missing"
     assert data[0x1C2] == 0x0C
     start = struct.unpack_from("<I", data, 0x1C6)[0]
     assert start == PARTITION_START
-    boot = data[start * SECTOR:(start + 1) * SECTOR]
-    assert boot[0x1FE:0x200] == b"\x55\xAA"
+    boot = data[start * SECTOR : (start + 1) * SECTOR]
+    assert boot[0x1FE:0x200] == b"\x55\xaa"
     assert boot[0x52:0x5A] == b"FAT32   "
     assert boot[0x47:0x52] == _pad_label(LABEL)
     tree = extract_tree(path)
@@ -520,9 +527,7 @@ def verify_image(path: Path, src_dir: Path | None = None) -> None:
 def main() -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(
-        description="Optional/legacy: create an MBR + FAT32 image labeled EVIDENCE."
-    )
+    parser = argparse.ArgumentParser(description="Optional/legacy: create an MBR + FAT32 image labeled EVIDENCE.")
     parser.add_argument(
         "dest",
         nargs="?",
