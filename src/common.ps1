@@ -75,9 +75,9 @@ function Save-Cmd {
         $out = $_.Exception.ToString()
     }
     if ($null -eq $out) { $out = '' }
-if ($out.Length -gt 4000000) {
-    $out = $out.Substring(0, 4000000) + "`r`n[truncated for 64 MiB BADUSBMSC volume]"
-}
+    if ($out.Length -gt 4000000) {
+        $out = $out.Substring(0, 4000000) + "`r`n[truncated for 64 MiB BADUSBMSC volume]"
+    }
     Save-Text (Join-Path $Dir $File) $out
 }
 

@@ -26,6 +26,18 @@ jobs:
       - name: Regenerate payloads from src
         run: python3 build_payloads.py
 
+      - name: Verify committed generated files are up to date
+        shell: bash
+        run: |
+          # build_payloads.py rewrites the common block in src/*.ps1 and the
+          # top-level *.txt / attackmode/README.md from src/common.ps1 and
+          # src/*.ps1. If running it changes any tracked file, the commit
+          # forgot to regenerate.
+          if ! git diff --exit-code --stat; then
+            echo "::error::Generated files are stale. Run 'python3 build_payloads.py' and commit the result."
+            exit 1
+          fi
+
       - name: Verify payloads/ mirror matches src/
         shell: bash
         run: |

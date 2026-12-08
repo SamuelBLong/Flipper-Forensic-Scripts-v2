@@ -97,7 +97,7 @@ Because BadUSB_MSC presents the disk **before** the keyboard payload runs, the v
 
 ## Image size
 
-This suite ships a **32 MiB** FAP (`badusb_msc_32mib.fap`) and its `drive_32mib.img.gz`, so the `BADUSBMSC` volume is about **32 MiB**. The *stock/upstream* BadUSB_MSC FAP is only about **8 MiB**. Text outputs are truncated around 120,000 characters per file regardless, to reduce the chance of filling a small volume. A full `00` run can still exhaust the disk on the 8 MiB stock image (large `schtasks`, services, or USB registry dumps), and a very large host can approach even 32 MiB. If a write fails, eject, copy off whatever landed under `Evidence\`, clear space, and rerun individual modules. Prefer `bitlocker_keys_exfil.txt` or `01`–`07` one at a time. Copy evidence off and empty `Evidence\` between hosts or large runs.
+This suite ships a **32 MiB** FAP (`badusb_msc_32mib.fap`) and its `drive_32mib.img.gz`, so the `BADUSBMSC` volume is about **32 MiB**. The *stock/upstream* BadUSB_MSC FAP is only about **8 MiB**. Each command output is truncated at 4,000,000 characters (about 4 MB) per file, and every command run is logged to `commands.log` in the module folder. A full `00` run can still exhaust the disk on the 8 MiB stock image (large `schtasks`, services, or USB registry dumps), and a very large host can approach even 32 MiB. If a write fails, eject, copy off whatever landed under `Evidence\`, clear space, and rerun individual modules. Prefer `bitlocker_keys_exfil.txt` or `01`–`07` one at a time. Copy evidence off and empty `Evidence\` between hosts or large runs.
 
 ## Building a different-sized image
 
