@@ -6,6 +6,10 @@ param($EvidenceRoot)
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
 
+# Bump on each tagged release. Recorded in manifest.json with the script's own SHA256.
+$SuiteVersion = '0.1.0'
+$RunStartUtc = (Get-Date).ToUniversalTime()
+
 function Get-FsLetters {
     $list = @()
     try {
@@ -115,11 +119,69 @@ function New-SessionDir {
     return $dir
 }
 
+function Get-Sha256Hex {
+    param($Path)
+    $stream = $null
+    $sha = $null
+    try {
+        $stream = [System.IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        return ([System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+    } finally {
+        if ($stream) { $stream.Dispose() }
+        if ($sha) { $sha.Dispose() }
+    }
+}
+
+# Best-effort per-run manifest: host, UTC start/end, script version + SHA256,
+# and the SHA256 of every output file under $Dir. Never throws, so a failure
+# here can not break collection; on error it leaves manifest_error.txt instead.
+function Write-RunManifest {
+    param($Dir)
+    try {
+        $finished = (Get-Date).ToUniversalTime()
+        $base = (Resolve-Path -LiteralPath $Dir).ProviderPath.TrimEnd('\', '/')
+        $files = @()
+        foreach ($f in @(Get-ChildItem -LiteralPath $base -File -Recurse -Force | Sort-Object FullName)) {
+            if ($f.Name -eq 'manifest.json' -or $f.Name -eq 'manifest_error.txt') { continue }
+            $rel = $f.FullName.Substring($base.Length).TrimStart('\', '/') -replace '\\', '/'
+            $hash = $null
+            $err = $null
+            try { $hash = Get-Sha256Hex $f.FullName } catch { $err = $_.Exception.Message }
+            $files += [ordered]@{ path = $rel; bytes = $f.Length; sha256 = $hash; error = $err }
+        }
+        $scriptPath = $PSCommandPath
+        if (-not $scriptPath) { $scriptPath = $MyInvocation.ScriptName }
+        $scriptHash = $null
+        if ($scriptPath) { try { $scriptHash = Get-Sha256Hex $scriptPath } catch { $scriptHash = $null } }
+        $scriptName = $null
+        if ($scriptPath) { $scriptName = Split-Path -Leaf $scriptPath }
+        $started = $RunStartUtc
+        if (-not $started) { $started = $finished }
+        $manifest = [ordered]@{
+            manifest_version   = 1
+            suite_version      = $SuiteVersion
+            host               = $env:COMPUTERNAME
+            user               = $env:USERNAME
+            started_utc        = $started.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            finished_utc       = $finished.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+            script             = [ordered]@{ name = $scriptName; sha256 = $scriptHash }
+            powershell_version = $PSVersionTable.PSVersion.ToString()
+            output_dir         = $base
+            files              = $files
+        }
+        Save-Text (Join-Path $base 'manifest.json') ($manifest | ConvertTo-Json -Depth 5)
+    } catch {
+        try { Save-Text (Join-Path $Dir 'manifest_error.txt') $_.Exception.ToString() } catch {}
+    }
+}
+
 function Write-Done {
     param($Dir, $Extra)
     $msg = 'OK' + "`r`n" + 'Host: ' + $env:COMPUTERNAME + "`r`n" + 'Finished: ' + (Get-Date).ToString('o')
     if ($Extra) { $msg = $msg + "`r`n" + $Extra }
     Save-Text (Join-Path $Dir 'DONE.txt') $msg
+    Write-RunManifest $Dir
     Stop-Transcript -ErrorAction SilentlyContinue | Out-Null
     Start-Sleep -Seconds 5
 }

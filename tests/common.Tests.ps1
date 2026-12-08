@@ -130,3 +130,65 @@ New-Item -ItemType Directory -Force -Path '$probe' | Out-Null
         Test-Path $probe | Should -BeFalse
     }
 }
+
+Describe 'Write-RunManifest' {
+    It 'writes manifest.json with host, UTC times, script hash and a SHA256 per output file' {
+        $dir = Join-Path $TestDrive 'mf1'
+        New-Item -ItemType Directory -Force -Path (Join-Path $dir 'sub') | Out-Null
+        Save-Text (Join-Path $dir 'a.txt') 'alpha'
+        Save-Text (Join-Path $dir 'sub/b.txt') 'bravo'
+        $env:COMPUTERNAME = 'TESTHOST'
+
+        Write-RunManifest $dir
+
+        $raw = Get-Content (Join-Path $dir 'manifest.json') -Raw
+        # Check the timestamps in the raw text: PowerShell 7's ConvertFrom-Json
+        # turns ISO strings into [datetime] and reformats them.
+        $raw | Should -Match '"started_utc":\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+        $raw | Should -Match '"finished_utc":\s*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z"'
+        $m = $raw | ConvertFrom-Json
+        $m.manifest_version | Should -Be 1
+        $m.suite_version | Should -Not -BeNullOrEmpty
+        $m.host | Should -Be 'TESTHOST'
+        $m.script.sha256 | Should -Match '^[0-9a-f]{64}$'
+
+        $m.files.Count | Should -Be 2
+        $a = $m.files | Where-Object { $_.path -eq 'a.txt' }
+        $b = $m.files | Where-Object { $_.path -eq 'sub/b.txt' }
+        # SHA256("alpha") / SHA256("bravo"), UTF-8 without BOM.
+        $a.sha256 | Should -Be '8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8'
+        $b.sha256 | Should -Be 'f144a6907dc4284d1f9fe6a7d9b9ff53c02c1d07ba68f24d413d7ff7f757a782'
+        $a.bytes | Should -Be 5
+    }
+
+    It 'does not list manifest.json in its own file list on a re-run' {
+        $dir = Join-Path $TestDrive 'mf2'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Save-Text (Join-Path $dir 'x.txt') 'x'
+        Write-RunManifest $dir
+        Write-RunManifest $dir
+        $m = Get-Content (Join-Path $dir 'manifest.json') -Raw | ConvertFrom-Json
+        @($m.files | ForEach-Object { $_.path }) | Should -Be @('x.txt')
+    }
+
+    It 'never throws; leaves manifest_error.txt when it cannot build the manifest' {
+        $dir = Join-Path $TestDrive 'mf3'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Mock ConvertTo-Json { throw 'boom' }
+        { Write-RunManifest $dir } | Should -Not -Throw
+        Test-Path (Join-Path $dir 'manifest.json') | Should -BeFalse
+        (Get-Content (Join-Path $dir 'manifest_error.txt') -Raw) | Should -Match 'boom'
+    }
+}
+
+Describe 'Write-Done' {
+    It 'writes DONE.txt and a manifest that includes it' {
+        $dir = Join-Path $TestDrive 'done1'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Mock Start-Sleep { }
+        Mock Stop-Transcript { }
+        Write-Done $dir
+        $m = Get-Content (Join-Path $dir 'manifest.json') -Raw | ConvertFrom-Json
+        @($m.files | ForEach-Object { $_.path }) | Should -Contain 'DONE.txt'
+    }
+}

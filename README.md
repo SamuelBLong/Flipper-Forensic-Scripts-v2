@@ -148,6 +148,7 @@ The FAP is a v0.1 community app. Prove it on a lab host before live triage. A la
    - `Time_Skew\`
 
    `DONE.txt` at the session root means the all-in-one script finished and flushed for five seconds.
+   `manifest.json` next to it records the host, UTC start and finish, the suite version, the SHA256 of the script that ran, and the SHA256 and size of every output file. Verify a copy later by re-hashing each listed `path` and comparing. If the manifest could not be written, `manifest_error.txt` says why; collection is never stopped by it.
 
 ### Individual modules (`01`–`07`)
 
@@ -207,6 +208,7 @@ BADUSBMSC (BadUSB_MSC virtual disk; ~32 MiB with this suite's FAP, ~8 MiB stock)
 └── Evidence\
     └── COMPUTERNAME_MM-dd-yyyy_HH-mm-ss\
         ├── DONE.txt                  (00 only, session root)
+        ├── manifest.json             (00 only; single modules write it in their module folder)
         ├── Bitlocker_Key_Recovery\
         │   └── BLKeys.txt
         ├── System_Triage\
