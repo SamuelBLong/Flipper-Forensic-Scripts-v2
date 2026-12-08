@@ -87,6 +87,14 @@ Large binaries are **not** tracked in git. They are published on the repository'
 Download the asset you need from the latest release and verify its SHA256 before use.
 `evidence.img` can also be regenerated locally with `create_evidence_img.py`.
 
+## Verifying the repository
+
+`SHA256SUMS` lists the SHA256 of every tracked file except itself. Check a clone or a
+downloaded source archive with `sha256sum -c SHA256SUMS`. After changing any tracked
+file, regenerate it with `python3 tools/sha256sums.py`; the `checksums` CI job fails
+if it is stale. `.gitattributes` turns off line-ending conversion so the hashes match
+on Windows checkouts too.
+
 ## Why the collectors live on the virtual disk
 
 A full multi-module collector encoded into one `powershell -EncodedCommand` line is longer than the Windows console command-line limit, and a long base64 blob is also easy for HID typing to mangle (that is what produced the BitLocker `ParserError` near `Win32_LogicalDisk` / `ForEach-Object`). The `00`–`07` and `bitlocker_keys_exfil.txt` BadUSB files therefore type only a **short launcher** (under ~3000 characters, with `DELAY 50` between chunks and `DELAY 1000` before Enter). The launcher waits **up to 150 seconds** for a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`) that contains `payloads\<script>.ps1` (or the script at the volume root). It then runs that reviewed script and writes output back to the same volume under `Evidence\...`. Nothing is staged on the host disk.
