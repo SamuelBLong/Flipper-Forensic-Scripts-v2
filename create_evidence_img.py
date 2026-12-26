@@ -97,9 +97,10 @@ def _lfn_entries(long_name: str, name11: bytes) -> list[bytes]:
     # encode gives bytes; convert to uint16
     chars = list(long_name.encode("utf-16le"))
     u16 = [chars[i] | (chars[i + 1] << 8) for i in range(0, len(chars), 2)]
-    u16.append(0x0000)
-    while len(u16) % 13 != 0:
-        u16.append(0xFFFF)
+    if len(u16) % 13 != 0:
+        u16.append(0x0000)
+        while len(u16) % 13 != 0:
+            u16.append(0xFFFF)
     chunks = [u16[i : i + 13] for i in range(0, len(u16), 13)]
     chk = lfn_checksum(name11)
     entries = []
@@ -369,6 +370,7 @@ PAYLOAD_FILES = [
     "05_usb_pnp_history.ps1",
     "06_crypto_hints.ps1",
     "07_time_skew.ps1",
+    "bitlocker_keys_exfil.ps1",
 ]
 
 
@@ -424,13 +426,13 @@ def _parse_fat(image: bytes, fat_lba: int, fat_sectors: int) -> list[int]:
 def _parse_dir(blob: bytes) -> list[tuple[str, int, int, int]]:
     """Return list of (name, attr, cluster, size) using LFN when present."""
     items = []
-    lfn_parts: list[str] = []
+    lfn_chunks: list[str] = []
     for i in range(0, len(blob), 32):
         ent = blob[i : i + 32]
         if not ent or ent[0] == 0x00:
             break
         if ent[0] == 0xE5:
-            lfn_parts = []
+            lfn_chunks = []
             continue
         attr = ent[11]
         if attr == 0x0F:
@@ -441,18 +443,10 @@ def _parse_dir(blob: bytes) -> list[tuple[str, int, int, int]]:
                     break
                 if ch != 0xFFFF:
                     chars.append(chr(ch))
-            # seq 1 is the start of the name; we prepend because entries are stored high-to-low
-            seq = ent[0] & 0x1F
-            if seq == 1:
-                lfn_parts = ["".join(chars)] + lfn_parts if False else ["".join(chars)]
-                # We'll collect in a simpler way: accumulate in appearance order then fix
-            # Use appearance: first seen is last chunk. Keep a list.
-            if not hasattr(_parse_dir, "_cur"):
-                _parse_dir._cur = []  # type: ignore[attr-defined]
             if ent[0] & 0x40:
-                _parse_dir._cur = ["".join(chars)]  # type: ignore[attr-defined]
+                lfn_chunks = ["".join(chars)]
             else:
-                _parse_dir._cur.append("".join(chars))  # type: ignore[attr-defined]
+                lfn_chunks.append("".join(chars))
             continue
         cluster = struct.unpack_from("<H", ent, 26)[0] | (struct.unpack_from("<H", ent, 20)[0] << 16)
         size = struct.unpack_from("<I", ent, 28)[0]
@@ -461,11 +455,10 @@ def _parse_dir(blob: bytes) -> list[tuple[str, int, int, int]]:
             ("." + name11[8:11].decode("ascii", "replace").rstrip()) if name11[8:11] != b"   " else ""
         )
         long_name = None
-        cur = getattr(_parse_dir, "_cur", [])
-        if cur:
+        if lfn_chunks:
             # On disk, the last logical LFN chunk (end of the name) appears first.
-            long_name = "".join(reversed(cur))
-            _parse_dir._cur = []  # type: ignore[attr-defined]
+            long_name = "".join(reversed(lfn_chunks))
+            lfn_chunks = []
         items.append((long_name or short, attr, cluster, size))
     return items
 

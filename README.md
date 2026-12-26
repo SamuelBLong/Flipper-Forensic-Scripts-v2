@@ -21,7 +21,7 @@ Provided **as is**, without warranty, under the [MIT License](LICENSE).
 
 These BadUSB payloads collect live Windows triage data and write it **only** to the **BadUSB_MSC** composite volume labeled `BADUSBMSC`. The Flipper types a **keyboard** payload while that virtual disk is already mounted by the [BadUSB_MSC](https://github.com/ZombieDolphin/BadUSB_MSC) FAP (true Twin Duck: HID + MSC at once). The scripts do **not** use `MASS_STORAGE_MOUNT`, `MASS_STORAGE_UMOUNT`, or Hak5 `ATTACKMODE`.
 
-If Windows never assigns a letter to a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`; a newly appeared removable letter is only a fallback), the scripts **fail closed** and write nothing on the host disk.
+If Windows never assigns a letter to a volume explicitly labeled `BADUSBMSC` (checked via `[IO.DriveInfo]::GetDrives()` first, then `Get-Volume -FileSystemLabel`, then `Win32_LogicalDisk.VolumeName`, never matching `$env:SystemDrive`), the scripts **fail closed** and write nothing on the host disk.
 
 This suite ships a prebuilt **32 MiB** BadUSB_MSC FAP (`badusb_msc_32mib.fap`) and a matching `drive_32mib.img.gz` (both on the [Releases](../../releases) page). With that FAP installed the `BADUSBMSC` volume is about **32 MiB FAT**. The *stock/upstream* BadUSB_MSC FAP defaults to only about **8 MiB** — if you run that one instead, keep collections small (see **Image size** below). Prefer BitLocker-only or a single module over a full `00` run when space is tight on a small image.
 
@@ -95,13 +95,17 @@ file, regenerate it with `python3 tools/sha256sums.py`; the `checksums` CI job f
 if it is stale. `.gitattributes` turns off line-ending conversion so the hashes match
 on Windows checkouts too.
 
-## Why the collectors live on the virtual disk
+## Why the collectors live on the virtual disk (and why plain DuckyScript is used)
 
-A full multi-module collector encoded into one `powershell -EncodedCommand` line is longer than the Windows console command-line limit, and a long base64 blob is also easy for HID typing to mangle (that is what produced the BitLocker `ParserError` near `Win32_LogicalDisk` / `ForEach-Object`). The `00`–`07` and `bitlocker_keys_exfil.txt` BadUSB files therefore type only a **short launcher** (under ~3000 characters, with `DELAY 50` between chunks and `DELAY 1000` before Enter). The launcher waits **up to 150 seconds** for a volume labeled `BADUSBMSC` (via `Get-Volume -FileSystemLabel` first, then `Win32_LogicalDisk.VolumeName`) that contains `payloads\<script>.ps1` (or the script at the volume root). It then runs that reviewed script and writes output back to the same volume under `Evidence\...`. Nothing is staged on the host disk.
+Typing full multi-module collectors over HID is slow and fragile, and opaque `-EncodedCommand` / Base64 blobs are hard to audit and easy for composite HID+MSC typing to mangle. Instead, every `.txt` payload in this repository is **100% plain DuckyScript** (no `-EncodedCommand` anywhere), paced conservatively for reliability:
 
-Because BadUSB_MSC presents the disk **before** the keyboard payload runs, the volume is usually already visible. Label match is required. Collectors still accept a newly appeared removable letter as a fallback once they are running from `payloads\`.
+- `DEFAULT_STRING_DELAY 25` inserts a 25 ms delay between **every single character** and engages BadUSB_MSC's non-blocking thread path so USB mass-storage activity does not drop keystrokes.
+- `DEFAULT_DELAY 150` pauses 150 ms between every DuckyScript command.
+- Long plain-text statements are split into ≤ 44-character `STRING` chunks with `DELAY 150` pauses, explicit `SPACE` commands across whitespace splits (safe against `furi_string_trim`), and `DELAY 400` before `ENTER`.
 
-`bitlocker_keys_display.txt` is the remaining embedded exception: a display-only script with no file writes. Use it when you need a photographic record of recovery protectors, including when `payloads\` is not on the volume.
+The `00`–`07` and `bitlocker_keys_exfil.txt` payloads type a short plain-text PowerShell launcher that waits **up to 150 seconds** for a volume explicitly labeled `BADUSBMSC` (via `[IO.DriveInfo]::GetDrives()` first, then `Get-Volume -FileSystemLabel`, then `Win32_LogicalDisk.VolumeName`) containing `payloads\<script>.ps1` (or the script at the volume root). It then runs that reviewed script and writes output back to `BADUSBMSC:\Evidence\...` (including a GPO `ExecutionPolicy` fallback that still passes `-ScriptPath` for manifest hashing). Nothing is staged on the host disk.
+
+`bitlocker_keys_display.txt` is the display-only exception: it types plain DuckyScript statements directly into an elevated PowerShell window with no file writes, checks elevation, skips the 45-second MSC wait, and prints a **Recovery Password Summary** at the bottom of the screen for photographic capture.
 
 ## Image size
 
@@ -183,24 +187,25 @@ Photo-documentation fallback when a write destination is not available, or when 
 
 ## UAC and keyboard
 
-Elevation sequence:
+Elevation sequence (with `DEFAULT_DELAY 150` and `DEFAULT_STRING_DELAY 25`):
 
-1. `GUI r` (Win+R)
-2. `powershell -NoP`
-3. `CTRL-SHIFT ENTER`
-4. `DELAY 5000` then `ALT y`
-5. A few Backspaces in case `y` landed in the prompt (no UAC, or already elevated)
-6. Type `powershell -NoP -EncodedCommand <launcher>` into the elevated window and Enter
+1. `DELAY 45000` for MSC payloads (`DELAY 3000` for `bitlocker_keys_display.txt`), then `ESCAPE` twice to dismiss AutoPlay popups
+2. `GUI r` (Win+R), `CTRL a`, `BACKSPACE` to clear stale Run text
+3. `STRING powershell -NoP -ExecutionPolicy Bypass`
+4. `CTRL-SHIFT ENTER`
+5. `DELAY 6000` then `ALT y`
+6. `DELAY 6000` then `CTRL c` and `ENTER` to guarantee a clean elevated prompt
+7. Type plain PowerShell statements (no `-EncodedCommand`) slowly in chunked `STRING` / `SPACE` / `ENTER` / `STRINGLN` lines
 
-This assumes a US keyboard and an English UAC dialog (`Yes` / `ALT y`). A different locale or a Secure Desktop timing miss will leave the launcher un-elevated or untyped. Watch the screen.
+This assumes a US keyboard and an English UAC dialog (`Yes` / `ALT y`). A different locale or a Secure Desktop timing miss will leave the launcher un-elevated or untyped. Watch the screen; `manifest.json` and `DONE.txt` record `is_admin` / `Admin: True|False` so elevation status is always explicit in the evidence.
 
 ## No host writes / fail closed
 
 - File output path, when used, is only `<BADUSBMSC letter>\Evidence\...`.
-- There is no debug log under `C:\Users\Public`, no Desktop copy, and no temp file on the host.
+- There is no `$PSScriptRoot` fallback to `C:\Evidence`, no debug log under `C:\Users\Public`, no Desktop copy, and no temp file on the host.
 - For `00`–`07` and `bitlocker_keys_exfil.txt`, if no `BADUSBMSC` volume with the payload script appears within **150 seconds**, the launcher prints a failure message in the PowerShell window and exits without writing files.
 - `bitlocker_keys_display.txt` writes no files at all.
-- `Set-ExecutionPolicy -Scope Process` is memory-only for that process (short launchers).
+- `Set-ExecutionPolicy -Scope Process` is memory-only for that process.
 
 Unavoidable side effects (document them): keystrokes, an elevated PowerShell window, possible prefetch / command-history / event-log / pagefile / USB-enumeration artifacts from plugging in the Flipper. The scripts do not intentionally create host files.
 
@@ -215,10 +220,18 @@ BADUSBMSC (BadUSB_MSC virtual disk; ~32 MiB with this suite's FAP, ~8 MiB stock)
 │   └── ...
 └── Evidence\
     └── COMPUTERNAME_MM-dd-yyyy_HH-mm-ss\
-        ├── DONE.txt                  (00 only, session root)
-        ├── manifest.json             (00 only; single modules write it in their module folder)
+        ├── DONE.txt                  (00 only, session root; includes Admin status & module summary)
+        ├── manifest.json             (manifest v2 with suite version, elevation, UTC times, SHA256s)
+        ├── transcript.txt            (session transcript, stopped and hashed in manifest.json)
+        ├── Time_Skew\
+        │   └── time_skew.txt
         ├── Bitlocker_Key_Recovery\
         │   └── BLKeys.txt
+        ├── Process_Network\
+        │   ├── get_process.txt
+        │   ├── net_tcp_connection.txt
+        │   ├── tasklist_v.txt
+        │   └── arp.txt
         ├── System_Triage\
         │   ├── systeminfo.txt
         │   ├── whoami_all.txt
@@ -228,35 +241,30 @@ BADUSBMSC (BadUSB_MSC virtual disk; ~32 MiB with this suite's FAP, ~8 MiB stock)
         │   ├── route_print.txt
         │   ├── netstat_ano.txt
         │   ├── net_share.txt
-        │   ├── schtasks.txt          (truncated if huge)
-        │   └── services.txt
-        ├── Process_Network\
-        │   ├── get_process.txt
-        │   ├── net_tcp_connection.txt
-        │   ├── tasklist_v.txt
-        │   └── arp.txt
+        │   ├── schtasks.txt          (truncated if huge or volume low on space)
+        │   ├── services.txt
+        │   └── hostname_env.txt
+        ├── USB_PnP_History\
+        │   ├── reg_enum_usb.txt
+        │   ├── reg_mounteddevices.txt
+        │   ├── reg_usbstor.txt
+        │   └── reg_usb.txt
         ├── Browser_Paths\
         │   └── browser_paths.txt
-        ├── USB_PnP_History\
-        │   ├── reg_usbstor.txt
-        │   ├── reg_usb.txt
-        │   ├── reg_mounteddevices.txt
-        │   └── reg_enum_usb.txt
-        ├── Crypto_Hints\
-        │   └── crypto_hints.txt
-        └── Time_Skew\
-            └── time_skew.txt
+        └── Crypto_Hints\
+            └── crypto_hints.txt
 ```
 
 After eject and a clean app exit, the authoritative image is `SD Card/apps_data/badusb_msc/drive.img`. Hash it.
 
 ## Caveats
 
-- Validate on a lab Windows box before field use. PowerShell and payload encoding were checked on Linux (UTF-16LE encode/decode, no `$` / `%` in BadUSB text, fail-closed logic review).
-- `schtasks /query /fo LIST /v` and `reg query ... /s` can be large; outputs cap around 120,000 characters to protect a small volume (the stock ~8 MiB image).
-- The crypto file search is a 30-second, shallow pass (profile root, Desktop, Documents, Downloads). It will miss containers elsewhere.
+- Validate on a lab Windows box before field use.
+- External commands run with per-command timeouts (`Invoke-NativeCmd`, 30–90 seconds) so offline domain hosts or hung GUI apps cannot stall a full triage run; timed-out commands record `[TIMED OUT ...]` and `TIMEOUT` in `commands.log`.
+- Per-file output caps at 4,000,000 characters and also checks remaining free space on `BADUSBMSC` (reserving 256 KiB so `DONE.txt` and `manifest.json` can still be written).
+- The crypto file search enforces a hard 30-second deadline per directory and skips NTFS `ReparsePoint` junctions and `Offline` OneDrive cloud files.
 - Browser collection lists profile folders only. It does not copy or open `Cookies`, `History`, `places.sqlite`, or other DBs.
-- `Get-NetTCPConnection` falls back to `netstat -ano` when the cmdlet is missing.
+- `Get-NetTCPConnection` / `Get-NetUDPEndpoint` fall back to `netstat -ano` when unavailable.
 - A PowerShell window is left open on the exam host after a file-writing script exits (memory only). Close it after the script finishes. `bitlocker_keys_display.txt` leaves its window open for five minutes on purpose so it can be photographed; close it after you have the photos.
 - If UAC is not approved, the launcher never runs and nothing is written.
 - Pre-existing host PowerShell transcription or EDR may still record the session; that is a host configuration, not a file this suite creates.
@@ -276,13 +284,14 @@ python3 create_evidence_img.py evidence.img
 
 ## Regenerating payloads
 
-After editing a launcher or collector:
+After editing `src\common.ps1`, any `src\collect_*.ps1`, or `src\bitlocker_keys_display.ps1`:
 
 ```bash
 python3 build_payloads.py
+python3 tools/sha256sums.py
 ```
 
-That rebuilds `00`–`07`, `bitlocker_keys_exfil.txt`, and `bitlocker_keys_display.txt`, refreshes `src\launchers\`, syncs `src\common.ps1` into the `00`–`07` collectors, and recopies collectors (including `bitlocker_keys_exfil.ps1`) into `payloads\`. Recopy the loose `payloads\` folder onto the `BADUSBMSC` volume after a rebuild.
+That syncs `src\common.ps1` and every `src\collect_*.ps1` into `00`–`07` and `bitlocker_keys_exfil.ps1`, rebuilds all plain DuckyScript `.txt` files and `src\launchers\`, recopies collectors into `payloads\`, and updates `SHA256SUMS`. Recopy the loose `payloads\` folder onto the `BADUSBMSC` volume after a rebuild.
 
 ## Legal
 

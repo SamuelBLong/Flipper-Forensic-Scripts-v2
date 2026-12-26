@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 """Build Flipper / Momentum BadUSB payloads from the reviewed PowerShell sources.
 
-HID-only: the Flipper types keystrokes. Collection writes to the BadUSB_MSC
-composite volume labeled BADUSBMSC (FAT16 image created by the FAP).
+HID-only plain DuckyScript: the Flipper types slow, human-auditable keystrokes
+directly into an elevated PowerShell window. No -EncodedCommand / Base64 blobs
+are used anywhere.
+
+Collection writes to the BadUSB_MSC composite volume labeled BADUSBMSC.
 The FAP presents HID and mass storage together; these scripts do not use
 MASS_STORAGE_MOUNT, MASS_STORAGE_UMOUNT, or ATTACKMODE.
 
-EncodedCommand is UTF-16LE base64 of a short launcher (00-07 and
-bitlocker_keys_exfil) or the display-only collector (bitlocker_keys_display).
-The launcher waits for volume label BADUSBMSC and runs the matching
-script from the payloads folder on that volume. Ducky / BadUSB text contains no
-$ or % characters.
-
-HID typing uses DELAY 50 between STRING chunks and DELAY 1000 before
-ENTER so long base64 is less likely to be mistyped.
+Reliability pacing (verified against BadUSB_MSC ducky_script_commands.c):
+- DEFAULT_STRING_DELAY 25 pauses 25 ms between every typed character AND
+  routes STRING/STRINGLN through BadUSB_MSC's non-blocking thread path so
+  composite USB MSC traffic does not drop keystrokes.
+- DEFAULT_DELAY 150 pauses 150 ms between every DuckyScript command.
+- Long plain-text statements are split into <= 44-character STRING chunks with
+  DELAY 150 after STRING chunks, explicit SPACE commands across whitespace cuts
+  (safe against furi_string_trim), and DELAY 400 before ENTER.
 """
 
 from __future__ import annotations
 
-import base64
 import re
 import shutil
 from pathlib import Path
@@ -31,13 +33,25 @@ LAUNCHERS_DIR = SRC / "launchers"
 
 COMMON_BEGIN = "# --- begin common ---\n"
 COMMON_END = "# --- end common ---\n"
+COLLECTOR_BLOCK_RE = re.compile(
+    r"(# --- begin collector: ([A-Za-z0-9_.-]+\.ps1) ---\n)(.*?)(# --- end collector: \2 ---\n)",
+    re.DOTALL,
+)
 
-# Short launchers must stay well under the Windows console command-line limit
-# (~8191). Target ~3000 so HID typing is short and reliable.
-MAX_LAUNCHER_CMDLINE = 3000
-MAX_EMBEDDED_CMDLINE = 8000
-HID_CHUNK_DELAY_MS = 50
-HID_ENTER_DELAY_MS = 1000
+# Slow, conservative HID pacing for reliable typing over composite HID+MSC.
+HID_DEFAULT_DELAY_MS = 150
+HID_DEFAULT_STRING_DELAY_MS = 25
+HID_CHUNK_WIDTH = 44
+HID_CHUNK_DELAY_MS = 150
+HID_LINE_ENTER_DELAY_MS = 400
+HID_BETWEEN_LINES_DELAY_MS = 250
+MSC_MOUNT_WAIT_MS = 45000
+DISPLAY_INIT_WAIT_MS = 3000
+
+# Marker comment separating the elevation header from typed PowerShell statements
+# so round-trip verification can extract and compare the exact script lines.
+PS_BODY_MARKER = "REM --- begin PowerShell payload (plain DuckyScript) ---"
+PS_BODY_END_MARKER = "REM --- end PowerShell payload ---"
 
 TITLES = {
     "00_forensic_triage_all.txt": "ONE-BUTTON forensic triage (all modules)",
@@ -48,7 +62,7 @@ TITLES = {
     "05_usb_pnp_history.txt": "USB and PnP registry history (reg query)",
     "06_crypto_hints.txt": "Crypto and password-manager hints",
     "07_time_skew.txt": "OS time, timezone, and w32tm skew",
-    "bitlocker_keys_exfil.txt": "BitLocker key exfil (short launcher)",
+    "bitlocker_keys_exfil.txt": "BitLocker key exfil (plain DuckyScript launcher)",
 }
 
 PAYLOADS = [
@@ -61,6 +75,8 @@ PAYLOADS = [
     "06_crypto_hints.txt",
     "07_time_skew.txt",
 ]
+
+ASSEMBLED_COLLECTORS = [p.replace(".txt", ".ps1") for p in PAYLOADS] + ["bitlocker_keys_exfil.ps1"]
 
 RETIRED_DUCKY = [
     "08_msc_mount_test.txt",
@@ -87,43 +103,18 @@ HOST_WRITE_RE = re.compile(
     """
 )
 
-# Compact on purpose: the encoded command is HID-typed and must stay short.
-# Looks up BADUSBMSC by label, then runs payloads\<name> (or \<name> at root).
-LAUNCHER_TEMPLATE = r"""$ErrorActionPreference='SilentlyContinue'
-$names=@(SCRIPT_NAMES)
-$dest=$null
-$letter=$null
-Write-Host 'Waiting 150s for BADUSBMSC...'
-for($i=0;$i -lt 150;$i++){
-  try{
-    $v=Get-Volume -FileSystemLabel 'BADUSBMSC' -EA SilentlyContinue | Select -First 1
-    if($v -and $v.DriveLetter){$letter=([string]$v.DriveLetter).Trim().TrimEnd(':')+':'}
-  }catch{$letter=$null}
-  if(-not $letter){
-    try{
-      foreach($d in @(Get-CimInstance Win32_LogicalDisk)){
-        if($d.DeviceID -and (($d.VolumeName+'').Trim() -eq 'BADUSBMSC')){$letter=$d.DeviceID;break}
-      }
-    }catch{}
-  }
-  if($letter){
-    foreach($n in $names){
-      foreach($p in @(($letter+'\payloads\'+$n),($letter+'\'+$n))){
-        if(Test-Path $p){$dest=$p;break}
-      }
-      if($dest){break}
-    }
-    if($dest){break}
-  }
-  Start-Sleep 1
-}
-if(-not $dest){
-  Write-Host 'FAIL: no BADUSBMSC payload. No host writes.'
-  Start-Sleep 20
-  exit 2
-}
-Set-ExecutionPolicy Bypass -Scope Process -Force
-& $dest -EvidenceRoot ($letter+'\Evidence')
+# Plain PowerShell launcher: each non-comment line is a single self-contained
+# statement (no multi-line braces, no backticks) so interactive PSReadLine never
+# enters continuation mode and build_payloads.py emits plain DuckyScript verbatim.
+LAUNCHER_TEMPLATE = r"""# Plain-text launcher for BADUSBMSC payload execution (no -EncodedCommand).
+$ErrorActionPreference='SilentlyContinue'
+$s=@(SCRIPT_NAMES);$d=$null;$r=$null
+Write-Host 'Waiting up to 150s for BADUSBMSC...'
+function Get-BadUsbDrive { try { $x = [IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and ($_.VolumeLabel + '').Trim() -eq 'BADUSBMSC' } | Select-Object -First 1; if ($x) { return $x.Name.TrimEnd('\') } } catch {}; try { $v = Get-Volume -FileSystemLabel 'BADUSBMSC' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($v -and $v.DriveLetter) { return ([string]$v.DriveLetter).Trim().TrimEnd(':') + ':' } } catch {}; try { $w = Get-CimInstance Win32_LogicalDisk | Where-Object { $_.DeviceID -and (($_.VolumeName + '').Trim() -eq 'BADUSBMSC') } | Select-Object -First 1; if ($w) { return $w.DeviceID } } catch {}; return $null }
+for ($i=0; $i -lt 150 -and -not $d; $i++) { $l = Get-BadUsbDrive; if ($l) { foreach ($n in $s) { foreach ($p in @(($l + '\payloads\' + $n), ($l + '\' + $n))) { if (Test-Path -LiteralPath $p) { $d = $p; $r = $l; break } }; if ($d) { break } } }; if (-not $d) { Start-Sleep -Seconds 1 } }
+if (-not $d) { Write-Host 'FAIL: no BADUSBMSC payload. No host writes.'; Start-Sleep -Seconds 20; exit 2 }
+try { Set-ExecutionPolicy Bypass -Scope Process -Force -ErrorAction SilentlyContinue } catch {}
+$ErrorActionPreference='Stop'; try { & $d -EvidenceRoot ($r + '\Evidence') -ScriptPath $d } catch { if ($_.Exception.Message -match 'ExecutionPolicy|disabled|signed') { $ErrorActionPreference='SilentlyContinue'; & ([scriptblock]::Create((Get-Content -LiteralPath $d -Raw))) -EvidenceRoot ($r + '\Evidence') -ScriptPath $d } else { Write-Host ('FAIL: ' + $_.Exception.Message); Start-Sleep -Seconds 20; exit 1 } }
 """
 
 PAYLOADS_README = """Copy this entire payloads folder to the root of the BADUSBMSC
@@ -146,19 +137,18 @@ SD apps_data/badusb_msc/files/ 8.3 mirror for these names.
 bitlocker_keys_display.txt does not write files; it only shows
 keys on screen and does not need this folder.
 
-The Flipper payloads are HID-only. They do not use MASS_STORAGE_MOUNT.
-The virtual disk is already mounted by the BadUSB_MSC app.
-
-The default FAP image is about 8 MiB FAT16. Keep collections small,
-or ask for a larger drive.img / FAP rebuild if you need more room.
+The Flipper payloads are plain DuckyScript (no -EncodedCommand) and
+HID-only. They do not use MASS_STORAGE_MOUNT. The virtual disk is
+already mounted by the BadUSB_MSC app.
 
 Authorized forensic use only.
 """
 
 ATTACKMODE_README = """# ATTACKMODE variants retired
 
-This suite is HID-only. The Flipper types an elevated PowerShell command.
-Collection writes to the BadUSB_MSC composite volume labeled BADUSBMSC.
+This suite is HID-only plain DuckyScript. The Flipper types into an elevated
+PowerShell window without -EncodedCommand. Collection writes to the BadUSB_MSC
+composite volume labeled BADUSBMSC.
 
 Hak5 ATTACKMODE STORAGE and Momentum MASS_STORAGE_MOUNT are not used.
 Stock Flipper / Momentum BadUSB is switchable (HID or MSC, not both).
@@ -169,64 +159,132 @@ Use the payloads in the parent folder from inside the BadUSB_MSC app.
 """
 
 
-def encode_command(ps1: str) -> str:
-    # Windows PowerShell -EncodedCommand expects Unicode (UTF-16LE) with no BOM.
-    script = ps1.replace("\n", "\r\n")
-    if not script.endswith("\r\n"):
-        script += "\r\n"
-    return base64.b64encode(script.encode("utf-16le")).decode("ascii")
+def active_ps_lines(ps1: str) -> list[str]:
+    """Return non-empty, non-comment PowerShell statement lines."""
+    out: list[str] = []
+    for raw in ps1.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        out.append(line)
+    return out
 
 
-def chunk_b64(b64: str, width: int = 50) -> list[str]:
-    return [b64[i : i + width] for i in range(0, len(b64), width)]
+def validate_plain_ps_statements(name: str, statements: list[str]) -> None:
+    if not statements:
+        raise SystemExit(f"{name}: no executable PowerShell statements found")
+    for idx, stmt in enumerate(statements, 1):
+        if "`" in stmt:
+            raise SystemExit(f"{name}:{idx} contains a backtick (unsafe across keyboard layouts): {stmt}")
+        if "\t" in stmt:
+            raise SystemExit(f"{name}:{idx} contains a tab character: {stmt}")
+        for ch in stmt:
+            if not (0x20 <= ord(ch) <= 0x7E):
+                raise SystemExit(f"{name}:{idx} contains non-ASCII character {ch!r}: {stmt}")
 
 
-def append_encoded_command(lines: list[str], b64: str) -> None:
-    lines.append("STRING powershell -NoP -EncodedCommand")
-    lines.append(f"DELAY {HID_CHUNK_DELAY_MS}")
-    chunks = chunk_b64(b64, 50)
-    for i, chunk in enumerate(chunks):
-        if i == 0:
-            # Leading space on the first base64 chunk so a space separates EncodedCommand and the blob.
-            lines.append("STRING  " + chunk)
+def split_statement_tokens(stmt: str, width: int = HID_CHUNK_WIDTH) -> list[str]:
+    """Split a statement into chunks and explicit ' ' space markers.
+
+    Guarantees that no non-space chunk starts or ends with whitespace, because
+    BadUSB_MSC calls furi_string_trim() on every script line.
+    """
+    tokens: list[str] = []
+    pos = 0
+    n = len(stmt)
+    while pos < n:
+        if stmt[pos] == " ":
+            tokens.append(" ")
+            pos += 1
+            continue
+        end = min(pos + width, n)
+        # Prefer breaking on a space boundary if the full remainder doesn't fit.
+        if end < n:
+            space_idx = stmt.rfind(" ", pos + 1, end)
+            if space_idx != -1:
+                end = space_idx
+        # Never end a chunk on a space; leave the space for the next iteration.
+        while end > pos and stmt[end - 1] == " ":
+            end -= 1
+        chunk = stmt[pos:end]
+        if not chunk:
+            raise RuntimeError(f"failed to split statement at index {pos}: {stmt}")
+        tokens.append(chunk)
+        pos = end
+    return tokens
+
+
+def append_plain_ps_statements(lines: list[str], statements: list[str]) -> None:
+    lines.append(PS_BODY_MARKER)
+    for stmt_idx, stmt in enumerate(statements):
+        tokens = split_statement_tokens(stmt, HID_CHUNK_WIDTH)
+        if len(tokens) == 1 and tokens[0] != " ":
+            lines.append("STRINGLN " + tokens[0])
         else:
-            lines.append("STRING " + chunk)
-        if i < len(chunks) - 1:
-            lines.append(f"DELAY {HID_CHUNK_DELAY_MS}")
+            for tok_idx, tok in enumerate(tokens):
+                if tok == " ":
+                    # DEFAULT_DELAY already pauses after SPACE.
+                    lines.append("SPACE")
+                else:
+                    lines.append("STRING " + tok)
+                    if tok_idx < len(tokens) - 1:
+                        lines.append(f"DELAY {HID_CHUNK_DELAY_MS}")
+            lines.append(f"DELAY {HID_LINE_ENTER_DELAY_MS}")
+            lines.append("ENTER")
+        if stmt_idx < len(statements) - 1:
+            lines.append(f"DELAY {HID_BETWEEN_LINES_DELAY_MS}")
+    lines.append(PS_BODY_END_MARKER)
 
 
-def elevation_header(lines: list[str], *, title: str, rem_extra: list[str]) -> None:
+def elevation_header(lines: list[str], *, title: str, rem_extra: list[str], wait_for_msc: bool) -> None:
     lines.extend(
         [
             f"REM Forensic suite - {title}",
             *rem_extra,
-            "REM English UAC uses ALT y. Run after RAM capture when possible.",
+            "REM Plain DuckyScript only (no -EncodedCommand). English UAC uses ALT y.",
+            "REM Run after RAM capture when possible.",
             "",
-            # Matches the hand-tuned header already committed in the *.txt payloads:
-            # wait for the BADUSBMSC volume to mount, dismiss any popup, open Run.
-            "REM Wait for the BADUSBMSC volume to finish mounting BEFORE typing anything",
-            "DELAY 45000",
-            "ESCAPE",
-            "DELAY 300",
+            f"DEFAULT_DELAY {HID_DEFAULT_DELAY_MS}",
+            f"DEFAULT_STRING_DELAY {HID_DEFAULT_STRING_DELAY_MS}",
+            "",
+        ]
+    )
+    if wait_for_msc:
+        lines.extend(
+            [
+                "REM Wait for the BADUSBMSC volume to finish mounting BEFORE typing anything",
+                f"DELAY {MSC_MOUNT_WAIT_MS}",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "REM Wait for HID keyboard enumeration before opening Run dialog",
+                f"DELAY {DISPLAY_INIT_WAIT_MS}",
+            ]
+        )
+    lines.extend(
+        [
             "ESCAPE",
             "DELAY 500",
-            "GUI r",
-            "DELAY 1000",
-            "GUI r",
-            "DELAY 1000",
-            "STRING powershell -NoP",
+            "ESCAPE",
             "DELAY 800",
+            "GUI r",
+            "DELAY 2000",
+            "CTRL a",
+            "DELAY 300",
+            "BACKSPACE",
+            "DELAY 300",
+            "STRING powershell -NoP -ExecutionPolicy Bypass",
+            "DELAY 1000",
             "CTRL-SHIFT ENTER",
-            "DELAY 5000",
+            "DELAY 6000",
             "ALT y",
-            "DELAY 5000",
-            "BACKSPACE",
-            "BACKSPACE",
-            "BACKSPACE",
-            "BACKSPACE",
-            "BACKSPACE",
-            "BACKSPACE",
-            "DELAY 200",
+            "DELAY 6000",
+            "CTRL c",
+            "DELAY 500",
+            "ENTER",
+            "DELAY 500",
         ]
     )
 
@@ -242,33 +300,56 @@ def hid_common_rems() -> list[str]:
     ]
 
 
-def make_ducky(name: str, b64: str, *, title: str | None = None, rem_extra: list[str] | None = None) -> str:
+def make_plain_ducky(
+    name: str,
+    statements: list[str],
+    *,
+    title: str | None = None,
+    rem_extra: list[str] | None = None,
+    wait_for_msc: bool = True,
+) -> str:
     use_title = title or TITLES[name]
     extra = rem_extra if rem_extra is not None else hid_common_rems()
     lines: list[str] = []
-    elevation_header(lines, title=use_title, rem_extra=extra)
-    append_encoded_command(lines, b64)
-    lines.extend(
-        [
-            f"DELAY {HID_ENTER_DELAY_MS}",
-            "ENTER",
-            "DELAY 2000",
-            "",
-        ]
-    )
+    elevation_header(lines, title=use_title, rem_extra=extra, wait_for_msc=wait_for_msc)
+    append_plain_ps_statements(lines, statements)
+    lines.extend(["DELAY 2000", ""])
     return "\n".join(lines)
 
 
-def validate_no_dollar_percent(name: str, text: str) -> None:
-    for i, line in enumerate(text.splitlines(), 1):
-        if "$" in line or "%" in line:
-            raise SystemExit(f"{name}:{i} contains a dollar or percent sign: {line}")
-        if line.startswith("STRING ") and "EncodedCommand" not in line and "powershell" not in line:
-            payload = line[len("STRING ") :]
-            if payload.startswith(" "):
-                payload = payload[1:]
-            if payload and not re.fullmatch(r"[A-Za-z0-9+/=]+", payload):
-                raise SystemExit(f"{name}:{i} STRING chunk is not base64: {line}")
+def extract_plain_ps_from_ducky(text: str) -> list[str]:
+    """Reconstruct the exact PowerShell statements typed by a plain DuckyScript payload."""
+    in_body = False
+    statements: list[str] = []
+    current: list[str] = []
+    for raw in text.splitlines():
+        if raw == PS_BODY_MARKER:
+            in_body = True
+            continue
+        if raw == PS_BODY_END_MARKER:
+            if current:
+                raise SystemExit("unterminated STRING statement before end marker")
+            break
+        if not in_body:
+            continue
+        if raw.startswith("STRINGLN "):
+            if current:
+                raise SystemExit("STRINGLN encountered while a STRING statement was open")
+            statements.append(raw[len("STRINGLN ") :])
+        elif raw.startswith("STRING "):
+            current.append(raw[len("STRING ") :])
+        elif raw == "SPACE":
+            current.append(" ")
+        elif raw == "ENTER":
+            statements.append("".join(current))
+            current = []
+        elif raw.startswith("DELAY ") or raw.startswith("REM") or raw == "":
+            continue
+        else:
+            raise SystemExit(f"unexpected command inside PowerShell body: {raw}")
+    if not in_body:
+        raise SystemExit("missing PowerShell body marker in DuckyScript")
+    return statements
 
 
 def assert_no_msc(name: str, text: str) -> None:
@@ -278,23 +359,49 @@ def assert_no_msc(name: str, text: str) -> None:
             continue
         upper = stripped.upper()
         for token in ("MASS_STORAGE_MOUNT", "MASS_STORAGE_UMOUNT", "ATTACKMODE"):
-            if upper.startswith(token) or upper.startswith("STRING " + token):
+            if upper.startswith(token) or upper.startswith("STRING " + token) or upper.startswith("STRINGLN " + token):
                 raise SystemExit(f"{name}:{i}: HID-only payload must not contain {token}")
 
 
-def validate_ducky(name: str, text: str) -> None:
-    validate_no_dollar_percent(name, text)
+def validate_ducky(name: str, text: str, expected_statements: list[str]) -> None:
     assert_no_msc(name, text)
-    if "CTRL-SHIFT ENTER" not in text or "ALT y" not in text:
-        raise SystemExit(f"{name}: missing elevation keys")
-    if "EncodedCommand" not in text:
-        raise SystemExit(f"{name}: missing EncodedCommand")
-    if "BACKSPACE" not in text:
-        raise SystemExit(f"{name}: missing BACKSPACE after UAC")
-    if f"DELAY {HID_CHUNK_DELAY_MS}" not in text:
-        raise SystemExit(f"{name}: missing DELAY {HID_CHUNK_DELAY_MS} between STRING chunks")
-    if f"DELAY {HID_ENTER_DELAY_MS}" not in text:
-        raise SystemExit(f"{name}: missing DELAY {HID_ENTER_DELAY_MS} before ENTER")
+    for i, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped or stripped.upper().startswith("REM"):
+            continue
+        if "-EncodedCommand" in line or " -Enc " in line or line.endswith(" -Enc"):
+            raise SystemExit(f"{name}:{i}: must not use -EncodedCommand / -Enc: {line}")
+        if "`" in line:
+            raise SystemExit(f"{name}:{i}: backtick is forbidden in DuckyScript: {line}")
+        for ch in line:
+            if not (0x20 <= ord(ch) <= 0x7E):
+                raise SystemExit(f"{name}:{i}: non-ASCII character {ch!r}: {line}")
+        if line.startswith("STRING "):
+            body = line[len("STRING ") :]
+            if not body or body[0] == " " or body[-1] == " ":
+                raise SystemExit(f"{name}:{i}: STRING payload has leading/trailing whitespace: {line!r}")
+        if line.startswith("STRINGLN "):
+            body = line[len("STRINGLN ") :]
+            if not body or body[0] == " " or body[-1] == " ":
+                raise SystemExit(f"{name}:{i}: STRINGLN payload has leading/trailing whitespace: {line!r}")
+
+    for required in (
+        f"DEFAULT_DELAY {HID_DEFAULT_DELAY_MS}",
+        f"DEFAULT_STRING_DELAY {HID_DEFAULT_STRING_DELAY_MS}",
+        "CTRL-SHIFT ENTER",
+        "ALT y",
+        "CTRL c",
+    ):
+        if required not in text:
+            raise SystemExit(f"{name}: missing required DuckyScript line {required!r}")
+
+    extracted = extract_plain_ps_from_ducky(text)
+    if extracted != expected_statements:
+        raise SystemExit(
+            f"{name}: plain DuckyScript round-trip mismatch\n"
+            f"expected ({len(expected_statements)} lines): {expected_statements}\n"
+            f"got      ({len(extracted)} lines): {extracted}"
+        )
 
 
 def validate_ps(name: str, ps1: str) -> None:
@@ -305,7 +412,7 @@ def validate_ps(name: str, ps1: str) -> None:
         r"C:\\Windows\\Temp",
         r"\\\\Temp\\\\",
         r"BLKeys_debug",
-        r"Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)",  # host-dir transcripts only; evidence-root transcript is allowed
+        r"Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)",
     ):
         if re.search(pat, ps1, re.I):
             raise SystemExit(f"{name}: forbidden path/token {pat}")
@@ -313,39 +420,8 @@ def validate_ps(name: str, ps1: str) -> None:
         raise SystemExit(f"{name}: missing fail-closed evidence mount logic")
     if "BADUSBMSC" not in ps1:
         raise SystemExit(f"{name}: collector must target volume label BADUSBMSC")
-
-
-def decode_check(ps1: str, b64: str) -> None:
-    raw = base64.b64decode(b64)
-    text = raw.decode("utf-16le")
-    a = ps1.replace("\r\n", "\n").replace("\r", "\n").strip()
-    b = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    if a != b:
-        raise SystemExit("base64 round-trip mismatch")
-
-
-def extract_b64_from_ducky(text: str) -> str:
-    parts: list[str] = []
-    started = False
-    for line in text.splitlines():
-        if line.startswith("STRING powershell -NoP -EncodedCommand"):
-            started = True
-            continue
-        if not started:
-            continue
-        if line.startswith("STRING "):
-            chunk = line[len("STRING ") :]
-            if chunk.startswith(" "):
-                chunk = chunk[1:]
-            parts.append(chunk)
-        elif line.startswith("DELAY") or line.startswith("ENTER") or line == "":
-            if line.startswith("ENTER"):
-                break
-            continue
-        else:
-            if parts:
-                break
-    return "".join(parts)
+    if "GetPathRoot($PSScriptRoot)" in ps1:
+        raise SystemExit(f"{name}: must not fall back to $PSScriptRoot drive (breaks fail-closed)")
 
 
 def validate_no_host_writes(name: str, ps1: str) -> None:
@@ -356,7 +432,7 @@ def validate_no_host_writes(name: str, ps1: str) -> None:
         r"C:\\Windows\\Temp",
         r"\\\\Temp\\\\",
         r"BLKeys_debug",
-        r"Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)",  # host-dir transcripts only; evidence-root transcript is allowed
+        r"Start-Transcript(?!\s+-Path\s+\$global:__transcript\b)",
         r"Out-File",
         r"Tee-Object",
         r"Set-Content",
@@ -366,66 +442,11 @@ def validate_no_host_writes(name: str, ps1: str) -> None:
             raise SystemExit(f"{name}: forbidden path/token {pat}")
 
 
-def make_embedded_ducky(name: str, b64: str, *, title: str, rem_extra: list[str]) -> str:
-    lines: list[str] = []
-    extra = ["REM Authorized forensic use only. HID-only Flipper BadUSB (keyboard)."] + list(rem_extra)
-    elevation_header(lines, title=title, rem_extra=extra)
-    append_encoded_command(lines, b64)
-    lines.append(f"DELAY {HID_ENTER_DELAY_MS}")
-    lines.append("ENTER")
-    lines.append("DELAY 2000")
-    lines.append("")
-    return "\n".join(lines)
-
-
-def validate_embedded_ducky(name: str, text: str) -> None:
-    validate_ducky(name, text)
-
-
-def build_embedded(name: str, src_name: str, *, title: str, rem_extra: list[str], extra_ps_checks) -> None:
-    src = SRC / src_name
-    if not src.is_file():
-        raise SystemExit(f"missing source {src}")
-    ps1 = src.read_text()
-    validate_no_host_writes(src_name, ps1)
-    extra_ps_checks(src_name, ps1)
-    b64 = encode_command(ps1)
-    cmdline = "powershell -NoP -EncodedCommand " + b64
-    if len(cmdline) > MAX_EMBEDDED_CMDLINE:
-        raise SystemExit(f"{src_name} encoded command is too long for a console command line ({len(cmdline)})")
-    decode_check(ps1, b64)
-    ducky = make_embedded_ducky(name, b64, title=title, rem_extra=rem_extra)
-    validate_embedded_ducky(name, ducky)
-    extracted = extract_b64_from_ducky(ducky)
-    if extracted != b64:
-        raise SystemExit(f"{name}: EncodedCommand extract mismatch")
-    decode_check(ps1, extracted)
-    out = ROOT / name
-    out.write_text(ducky, encoding="ascii")
-    print(f"wrote {name}  bytes={out.stat().st_size}  b64={len(b64)}  cmdline={len(cmdline)}")
-
-
-def check_exfil_ps(name: str, ps1: str) -> None:
-    for token in ("BADUSBMSC", "exit 2", "Bitlocker_Key_Recovery", "BLKeys.txt", "DONE.txt", "manage-bde"):
-        if token not in ps1:
-            raise SystemExit(f"{name}: missing required token {token}")
-    if "FileSystemLabel" not in ps1:
-        raise SystemExit(f"{name}: should prefer Get-Volume -FileSystemLabel for BADUSBMSC")
-    if "Win32_LogicalDisk" not in ps1:
-        raise SystemExit(f"{name}: should also match Win32_LogicalDisk VolumeName")
-    if "150" not in ps1:
-        raise SystemExit(f"{name}: missing 150-second wait")
-    if "WriteAllText" not in ps1:
-        raise SystemExit(f"{name}: expected WriteAllText to the evidence volume only")
-    if "param" not in ps1 or "EvidenceRoot" not in ps1:
-        raise SystemExit(f"{name}: must accept -EvidenceRoot from the short launcher")
-
-
 def check_display_ps(name: str, ps1: str) -> None:
-    for token in ("manage-bde", "PHOTO THIS WINDOW", "Start-Sleep"):
+    for token in ("manage-bde", "PHOTO THIS WINDOW", "Start-Sleep", "RECOVERY PASSWORD SUMMARY"):
         if token not in ps1:
             raise SystemExit(f"{name}: missing required token {token}")
-    if "WriteAllText" in ps1 or "New-Item" in ps1:
+    if "WriteAllText" in ps1 or "New-Item" in ps1 or "FileStream" in ps1:
         raise SystemExit(f"{name}: display payload must not write files")
     if "300" not in ps1:
         raise SystemExit(f"{name}: expected a 300-second display sleep")
@@ -445,11 +466,11 @@ def write_launcher(script_names: list[str], out_name: str) -> str:
     return text
 
 
-def validate_launcher_ps(name: str, launch_ps: str, script_names: list[str]) -> str:
+def validate_launcher_ps(name: str, launch_ps: str, script_names: list[str]) -> list[str]:
     if "BADUSBMSC" not in launch_ps or "exit 2" not in launch_ps:
         raise SystemExit(f"{name} launcher missing fail-closed volume logic")
-    if "FileSystemLabel" not in launch_ps or "Win32_LogicalDisk" not in launch_ps:
-        raise SystemExit(f"{name} launcher must prefer FileSystemLabel then VolumeName")
+    if "DriveInfo" not in launch_ps or "FileSystemLabel" not in launch_ps or "Win32_LogicalDisk" not in launch_ps:
+        raise SystemExit(f"{name} launcher must support DriveInfo, FileSystemLabel, and Win32_LogicalDisk")
     if "Users\\Public" in launch_ps or "Start-Transcript" in launch_ps:
         raise SystemExit(f"{name} launcher looks like it writes to the host")
     if "150" not in launch_ps:
@@ -459,70 +480,79 @@ def validate_launcher_ps(name: str, launch_ps: str, script_names: list[str]) -> 
     for script in script_names:
         if script not in launch_ps:
             raise SystemExit(f"{name} launcher must include {script}")
-    decoded_len = len(launch_ps)
-    if decoded_len > 1500:
-        raise SystemExit(f"{name} decoded launcher is {decoded_len} chars; want under ~1500")
-    b64 = encode_command(launch_ps)
-    cmdline = "powershell -NoP -EncodedCommand " + b64
-    if len(cmdline) > MAX_LAUNCHER_CMDLINE:
-        raise SystemExit(
-            f"{name} encoded launcher is too long for HID typing ({len(cmdline)} > {MAX_LAUNCHER_CMDLINE})"
-        )
-    decode_check(launch_ps, b64)
-    return b64, cmdline
+    statements = active_ps_lines(launch_ps)
+    validate_plain_ps_statements(f"launcher:{name}", statements)
+    return statements
 
 
-def write_short_ducky(
+def write_plain_ducky(
     ducky_name: str,
-    launch_ps: str,
-    b64: str,
-    cmdline: str,
+    statements: list[str],
     *,
     title: str | None = None,
     rem_extra: list[str] | None = None,
+    wait_for_msc: bool = True,
 ) -> None:
-    ducky = make_ducky(ducky_name, b64, title=title, rem_extra=rem_extra)
-    validate_ducky(ducky_name, ducky)
-    extracted = extract_b64_from_ducky(ducky)
-    if extracted != b64:
-        raise SystemExit(f"{ducky_name}: EncodedCommand extract mismatch")
-    decode_check(launch_ps, extracted)
+    ducky = make_plain_ducky(
+        ducky_name,
+        statements,
+        title=title,
+        rem_extra=rem_extra,
+        wait_for_msc=wait_for_msc,
+    )
+    validate_ducky(ducky_name, ducky, statements)
     out = ROOT / ducky_name
     out.write_text(ducky, encoding="ascii")
-    print(
-        f"wrote {ducky_name}  bytes={out.stat().st_size}  b64={len(b64)}  cmdline={len(cmdline)}  decoded={len(launch_ps)}"
-    )
+    typed_chars = sum(len(s) for s in statements)
+    print(f"wrote {ducky_name}  bytes={out.stat().st_size}  statements={len(statements)}  typed_chars={typed_chars}")
 
 
-def sync_common_into_collectors() -> None:
+def sync_blocks_into_collectors() -> None:
+    """Sync src/common.ps1 AND every src/collect_*.ps1 into assembled collectors."""
     common_path = SRC / "common.ps1"
     if not common_path.is_file():
         raise SystemExit(f"missing {common_path}")
-    common = common_path.read_text()
+    common = common_path.read_text(encoding="utf-8")
     if not common.endswith("\n"):
         common += "\n"
-    block = COMMON_BEGIN + common + COMMON_END
-    for ducky_name in PAYLOADS:
-        ps_name = ducky_name.replace(".txt", ".ps1")
+    common_block = COMMON_BEGIN + common + COMMON_END
+
+    for ps_name in ASSEMBLED_COLLECTORS:
         path = SRC / ps_name
-        text = path.read_text()
+        if not path.is_file():
+            raise SystemExit(f"missing collector {path}")
+        text = path.read_text(encoding="utf-8")
         if COMMON_BEGIN not in text or COMMON_END not in text:
             raise SystemExit(f"{ps_name}: missing common begin/end markers")
         start = text.index(COMMON_BEGIN)
         end = text.index(COMMON_END) + len(COMMON_END)
-        new = text[:start] + block + text[end:]
+        new = text[:start] + common_block + text[end:]
+
+        collector_matches = list(COLLECTOR_BLOCK_RE.finditer(new))
+        if not collector_matches:
+            raise SystemExit(f"{ps_name}: missing collector begin/end markers")
+
+        def _replace_collector(match: re.Match[str]) -> str:
+            header, coll_file, _body, footer = match.group(1), match.group(2), match.group(3), match.group(4)
+            coll_path = SRC / coll_file
+            if not coll_path.is_file():
+                raise SystemExit(f"{ps_name}: referenced collector {coll_path} does not exist")
+            body = coll_path.read_text(encoding="utf-8")
+            if not body.endswith("\n"):
+                body += "\n"
+            return header + body + footer
+
+        new = COLLECTOR_BLOCK_RE.sub(_replace_collector, new)
         if new != text:
             path.write_text(new, encoding="utf-8")
-            print(f"synced common into {ps_name}")
+            print(f"synced common + collectors into {ps_name}")
         else:
-            print(f"common already current in {ps_name}")
+            print(f"blocks already current in {ps_name}")
 
 
 def sync_payloads_folder() -> None:
     PAYLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    names = [ducky.replace(".txt", ".ps1") for ducky in PAYLOADS]
-    names.append("bitlocker_keys_exfil.ps1")
-    for ps_name in names:
+    for ps_name in ASSEMBLED_COLLECTORS:
         src = SRC / ps_name
         if not src.is_file():
             raise SystemExit(f"missing collector {src}")
@@ -552,33 +582,26 @@ def retire_msc_artifacts() -> None:
 
 def main() -> int:
     retire_msc_artifacts()
-    sync_common_into_collectors()
-    exfil_src = SRC / "bitlocker_keys_exfil.ps1"
-    if not exfil_src.is_file():
-        raise SystemExit(f"missing source {exfil_src}")
-    exfil_ps = exfil_src.read_text()
-    validate_no_host_writes("bitlocker_keys_exfil.ps1", exfil_ps)
-    check_exfil_ps("bitlocker_keys_exfil.ps1", exfil_ps)
+    sync_blocks_into_collectors()
+
+    for ps_name in ASSEMBLED_COLLECTORS:
+        collector = SRC / ps_name
+        validate_ps(ps_name, collector.read_text(encoding="utf-8"))
+
     sync_payloads_folder()
 
     for ducky_name in PAYLOADS:
         ps_name = ducky_name.replace(".txt", ".ps1")
-        collector = SRC / ps_name
-        if not collector.is_file():
-            raise SystemExit(f"missing source {collector}")
-        validate_ps(ps_name, collector.read_text())
         launch_ps = write_launcher([ps_name], ps_name)
-        b64, cmdline = validate_launcher_ps(ps_name, launch_ps, [ps_name])
-        write_short_ducky(ducky_name, launch_ps, b64, cmdline)
+        statements = validate_launcher_ps(ps_name, launch_ps, [ps_name])
+        write_plain_ducky(ducky_name, statements, wait_for_msc=True)
 
     exfil_names = ["bitlocker_keys_exfil.ps1", "01_bitlocker_keys.ps1"]
     launch_ps = write_launcher(exfil_names, "bitlocker_keys_exfil.ps1")
-    b64, cmdline = validate_launcher_ps("bitlocker_keys_exfil.ps1", launch_ps, exfil_names)
-    write_short_ducky(
+    statements = validate_launcher_ps("bitlocker_keys_exfil.ps1", launch_ps, exfil_names)
+    write_plain_ducky(
         "bitlocker_keys_exfil.txt",
-        launch_ps,
-        b64,
-        cmdline,
+        statements,
         title=TITLES["bitlocker_keys_exfil.txt"],
         rem_extra=[
             "REM Authorized forensic use only. HID-only Flipper BadUSB (keyboard).",
@@ -589,17 +612,27 @@ def main() -> int:
             "REM Launch the BadUSB_MSC app first so the volume is already mounted.",
             "REM The Flipper only types. It does not issue a Flipper mass-storage mount command.",
         ],
+        wait_for_msc=True,
     )
 
-    build_embedded(
+    display_src = SRC / "bitlocker_keys_display.ps1"
+    if not display_src.is_file():
+        raise SystemExit(f"missing source {display_src}")
+    display_ps = display_src.read_text(encoding="utf-8")
+    validate_no_host_writes("bitlocker_keys_display.ps1", display_ps)
+    check_display_ps("bitlocker_keys_display.ps1", display_ps)
+    display_statements = active_ps_lines(display_ps)
+    validate_plain_ps_statements("bitlocker_keys_display.ps1", display_statements)
+    write_plain_ducky(
         "bitlocker_keys_display.txt",
-        "bitlocker_keys_display.ps1",
+        display_statements,
         title="Display BitLocker keys for photographic documentation",
         rem_extra=[
-            "REM Shows manage-bde status and protectors in an elevated PowerShell window.",
+            "REM Authorized forensic use only. HID-only Flipper BadUSB (keyboard).",
+            "REM Shows manage-bde status, protectors, and recovery password summary in an elevated window.",
             "REM No mass storage and no file writes. Photograph the window; it stays open 5 minutes.",
         ],
-        extra_ps_checks=check_display_ps,
+        wait_for_msc=False,
     )
     return 0
 

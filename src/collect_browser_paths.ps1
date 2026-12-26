@@ -5,7 +5,7 @@ function Collect-BrowserPaths {
         [void]$sb.AppendLine('Browser profile path inventory')
         [void]$sb.AppendLine('Directory listing only. Databases were not opened or copied.')
         [void]$sb.AppendLine('Host: ' + $env:COMPUTERNAME)
-        [void]$sb.AppendLine('Collected: ' + (Get-Date).ToString('o'))
+        [void]$sb.AppendLine('Collected: ' + (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
         [void]$sb.AppendLine('')
         $rel = @(
             'AppData\Local\Google\Chrome\User Data',
@@ -26,26 +26,22 @@ function Collect-BrowserPaths {
             'AppData\Roaming\librewolf\Profiles',
             'AppData\Local\Microsoft\Internet Explorer'
         )
-        $usersRoot = 'C:\Users'
-        $userDirs = @()
-        if (Test-Path $usersRoot) {
-            $userDirs = @(Get-ChildItem $usersRoot -Directory -ErrorAction SilentlyContinue)
-        }
+        $userDirs = @(Get-UserProfileDirs)
         foreach ($u in $userDirs) {
             [void]$sb.AppendLine('======== User: ' + $u.Name + ' (' + $u.FullName + ') ========')
             $any = $false
             foreach ($r in $rel) {
                 $p = Join-Path $u.FullName $r
-                if (Test-Path $p) {
+                if (Test-Path -LiteralPath $p) {
                     $any = $true
                     [void]$sb.AppendLine('')
                     [void]$sb.AppendLine('EXISTS  ' + $p)
                     [void]$sb.AppendLine('  (top-level listing only; files shown as names and sizes)')
-                    Get-ChildItem $p -Force -ErrorAction SilentlyContinue | Sort-Object { -not $_.PSIsContainer }, Name | ForEach-Object {
+                    Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Sort-Object { -not $_.PSIsContainer }, Name | ForEach-Object {
                         if ($_.PSIsContainer) {
-                            [void]$sb.AppendLine('  [DIR]  ' + $_.Name + '  Written:' + $_.LastWriteTime.ToString('o'))
+                            [void]$sb.AppendLine('  [DIR]  ' + $_.Name + '  WrittenUtc:' + $_.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
                         } else {
-                            [void]$sb.AppendLine('  [FILE] ' + $_.Name + '  Size:' + $_.Length + '  Written:' + $_.LastWriteTime.ToString('o'))
+                            [void]$sb.AppendLine('  [FILE] ' + $_.Name + '  Size:' + $_.Length + '  WrittenUtc:' + $_.LastWriteTimeUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ'))
                         }
                     }
                 }
