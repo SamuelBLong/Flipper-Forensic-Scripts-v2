@@ -119,7 +119,8 @@ Describe 'Syntax and plain DuckyScript invariants' {
         $txts.Count | Should -BeGreaterThan 0
         foreach ($t in $txts) {
             $raw = Get-Content -LiteralPath $t.FullName -Raw
-            $raw | Should -Not -Match '-EncodedCommand'
+            $nonRem = ($raw -split "`r?`n" | Where-Object { $_ -notmatch '^\s*REM\b' }) -join "`n"
+            $nonRem | Should -Not -Match '-EncodedCommand|\s-Enc(\s|$)'
             $raw | Should -Match 'DEFAULT_STRING_DELAY\s+\d+'
             $raw | Should -Match 'DEFAULT_DELAY\s+\d+'
         }
